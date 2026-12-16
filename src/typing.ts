@@ -380,8 +380,10 @@ export function mountCursiveTyping(
       const style = win.getComputedStyle(parent);
       const size = parseFloat(style.fontSize);
       if (!(size > 0)) continue;
+      // Preserve text boundaries for the editor. Let the engine decide which
+      // numbers, punctuation and symbols have strokes. Unsupported runs stay native.
       for (const match of part.matchAll(
-        /[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*/gu,
+        /[0-9]+(?:[.,][0-9]+)+|[\p{L}\p{M}0-9]+(?:[’'-][\p{L}\p{M}0-9]+)*|[\p{P}\p{S}]+/gu,
       )) {
         const word = match[0],
           pos = match.index;
@@ -419,7 +421,8 @@ export function mountCursiveTyping(
           const target = size * (horizontalScale(path) * path.right + 0.045);
           const count = word.normalize('NFC').length;
           const delta = target - width;
-          const tracking = Math.abs(delta) < 0.25 ? current : current + delta / count;
+          // Native text metrics can round the full range to a CSS pixel.
+          const tracking = Math.abs(delta) < 1.05 ? current : current + delta / count;
           metrics.push({ range, tracking: Math.round(tracking * 1000) / 1000 });
           continue;
         }

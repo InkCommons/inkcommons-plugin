@@ -63,8 +63,9 @@ try {
       options,
     );
   });
-  await page.waitForFunction(() => words().length === 4);
+  await page.waitForFunction(() => words().length === 5);
   assert.deepEqual(await page.evaluate(() => words().sort()), [
+    '.',
     'Le',
     'Paris',
     'mot',
@@ -154,6 +155,14 @@ try {
     await page.waitForFunction(() => words().includes('Laplume'));
     assert.deepEqual(await prefix(), first, hand);
   }
+  await page.evaluate(() => {
+    root.lastElementChild.textContent = '2 lauréats d’une bourse de 2500 € · 3,50 × 20 % = 0,70 € ☃';
+  });
+  await page.waitForFunction(() => words().includes('2500'));
+  const painted = await page.evaluate(() => words());
+  for (const token of ['2', '2500', '€', '3,50', '×', '20', '%', '=', '0,70'])
+    assert.ok(painted.includes(token), token);
+  assert.ok(!painted.includes('☃'));
   await page.evaluate(() => view.configure(ink.defaults));
   assert.deepEqual(await page.evaluate(() => words()), ['Paris']);
   await page.evaluate(() => {

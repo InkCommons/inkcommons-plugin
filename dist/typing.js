@@ -258,7 +258,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
       const size = parseFloat(style.fontSize);
       if (!(size > 0)) continue;
       for (const match of part.matchAll(
-        /[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*/gu
+        /[0-9]+(?:[.,][0-9]+)+|[\p{L}\p{M}0-9]+(?:[’'-][\p{L}\p{M}0-9]+)*|[\p{P}\p{S}]+/gu
       )) {
         const word = match[0], pos = match.index;
         const range = doc.createRange();
@@ -285,7 +285,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
           const target = size * (horizontalScale(path) * path.right + 0.045);
           const count = word.normalize("NFC").length;
           const delta = target - width;
-          const tracking = Math.abs(delta) < 0.25 ? current : current + delta / count;
+          const tracking = Math.abs(delta) < 1.05 ? current : current + delta / count;
           metrics.push({ range, tracking: Math.round(tracking * 1e3) / 1e3 });
           continue;
         }

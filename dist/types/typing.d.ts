@@ -42,6 +42,8 @@ export interface TypingLayer {
     refresh(typed?: boolean): void;
     dispose(): void;
 }
+/** Live Preview owns both editable lines and non-editable rendered widgets. */
+export declare const livePreviewSelector: string;
 /** The editor owns its DOM and history. Only paint ranges and a sibling layer. */
 export declare function mountCursiveTyping(root: HTMLElement, selector: string, initial: TypingOptions, onError?: (error: unknown) => void, alignWords?: AlignWords): TypingLayer;
 export {};

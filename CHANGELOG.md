@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choose which kinds of text receive cursive ink. Support theme-sized headings, rendered callouts and wrapping table cells in Live Preview. Cells return to native text while editing.
+
 ## 0.1.1
 
 - Use the shared host-only editor and support injected per-host editor storage.

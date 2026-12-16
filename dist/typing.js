@@ -16,7 +16,7 @@ var __toBinary = Uint8Array.fromBase64 || /* @__PURE__ */ (() => {
 
 // src/typing-elements.ts
 function contentType(block) {
-  if (block.matches(".HyperMD-codeblock,.HyperMD-frontmatter,.HyperMD-math,.HyperMD-comment") || block.querySelector(".cm-hmd-codeblock,.cm-hmd-frontmatter,.cm-formatting-code-block,.cm-embed-block,.inkcommons-live-widget")) return null;
+  if (block.matches(".HyperMD-codeblock,.HyperMD-frontmatter,.HyperMD-math,.HyperMD-comment") || block.querySelector(".cm-hmd-codeblock,.cm-hmd-frontmatter,.cm-formatting-code-block,.cm-embed-block,.cm-table-widget,.cm-callout,.inkcommons-live-widget")) return null;
   if (block.matches('.HyperMD-header,[class*="HyperMD-header-"],h1,h2,h3,h4,h5,h6')) return "headings";
   if (block.matches(".HyperMD-table-row")) return "tables";
   if (block.matches(".HyperMD-footnote")) return "footnotes";
@@ -24,6 +24,17 @@ function contentType(block) {
   if (block.matches(".HyperMD-list-line,li")) return "lists";
   if (block.matches(".HyperMD-quote,blockquote")) return "quotes";
   return "paragraphs";
+}
+var tableCell = ".cm-table-widget :is(th,td)";
+var callout = ".cm-callout,.cm-embed-block .callout";
+function widgetType(block) {
+  if (block.matches(tableCell)) return "tables";
+  if (block.matches(callout)) return "callouts";
+  return null;
+}
+function editingCell(cell) {
+  const editor = '.is-focused,.is-editing,.table-cell-editor,.cm-editor,[contenteditable=true],[contenteditable=""]';
+  return cell.matches(":focus-within," + editor) || !!cell.querySelector(editor);
 }
 
 // vendor/cursive.wasm
@@ -135,11 +146,26 @@ function layout(engine, word, context, opts) {
   ).slice();
   return { points, marks, stretch, right };
 }
+var livePreviewSelector = [":scope > .cm-line", tableCell, callout].join(",");
 var key = "inkcommons-cursive";
-var excluded = "code,pre,button,svg,math,.math,.MathJax,.diagram,.code-cell,[data-raw],[contenteditable=false],.ardoisix-syntax,.cm-inline-code,.cm-math,.cm-url,.cm-formatting,.cm-comment,.cm-hashtag,.cm-tag,.tag,.cm-hmd-codeblock,.cm-hmd-frontmatter";
+var excluded = [
+  "code,pre,button,input,textarea,select,svg,math,mjx-container,.math,.MathJax",
+  ".HyperMD-codeblock,.HyperMD-frontmatter,.diagram,.code-cell,[data-raw]",
+  ".internal-embed,.inkcommons-live-widget,.ardoisix-syntax",
+  ".cm-inline-code,.cm-math,.cm-url,.cm-formatting,.cm-comment,.cm-hashtag",
+  ".cm-tag,.tag,.cm-hmd-codeblock,.cm-hmd-frontmatter"
+].join(",");
 var links = "a,.cm-link,.cm-hmd-internal-link";
-function skip(element, options) {
+function skip(element, options, widget) {
   if (element.closest(excluded)) return true;
+  const boundary = element.closest("[contenteditable=false]");
+  if (boundary && !widget) return true;
+  if (widget && boundary && !boundary.contains(widget) && !boundary.matches(".table-cell-wrapper,.callout,.callout-title,.callout-content"))
+    return true;
+  if (widget) {
+    const nested = element.closest(".cm-embed-block,.cm-table-widget,.cm-editor,[contenteditable=true]");
+    if (nested && !nested.contains(widget)) return true;
+  }
   const link = element.closest(links);
   return !!link && (!options.links || !element.closest("a[href],.cm-underline"));
 }
@@ -260,14 +286,18 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
   }
   function measure(line, animate, metrics, zoom = 1) {
     const words = [];
-    const type = contentType(line);
+    const widget = widgetType(line);
+    if (widget && metrics) return words;
+    if (widget === "tables" && editingCell(line)) return words;
+    if (widget === "callouts" && line.parentElement?.closest(callout)) return words;
+    const type = widget ?? contentType(line);
     if (!type || !opts.elements[type]) return words;
     const previous = oldText.get(line) ?? "";
     const value = line.textContent ?? "";
     if (!metrics) oldText.set(line, value);
     if (value.length > 4096 || !value.trim()) return words;
     let start = 0, end = 0;
-    if (animate && value !== previous && line.contains(doc.getSelection()?.focusNode ?? null)) {
+    if (!widget && animate && value !== previous && line.contains(doc.getSelection()?.focusNode ?? null)) {
       while (start < previous.length && previous[start] === value[start])
         start++;
       let suffix = 0;
@@ -285,10 +315,10 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
       const part = node.nodeValue ?? "", base = offset;
       offset += part.length;
       const parent = node.parentElement;
-      if (!parent || skip(parent, opts)) continue;
+      if (!parent || skip(parent, opts, widget ? line : void 0)) continue;
       const style = win.getComputedStyle(parent);
       const size = parseFloat(style.fontSize);
-      if (!(size > 0)) continue;
+      if (!(size > 0) || style.visibility !== "visible") continue;
       for (const match of part.matchAll(
         /((?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>]+)|[0-9]+(?:[.,][0-9]+)+|[\p{L}\p{M}0-9]+(?:[’'-][\p{L}\p{M}0-9]+)*|[\p{P}\p{S}]+/giu
       )) {
@@ -338,6 +368,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
           color: style.color,
           size,
           height: inkHeight(style),
+          fit: !!widget || type === "headings" && !alignWords,
           path,
           from: normalized(start),
           to: normalized(end)
@@ -353,7 +384,8 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
     if (!ctx) return null;
     const ratio = Math.min(3, Math.max(1, win.devicePixelRatio));
     const zoom = origin.width || 1;
-    const sx = size * horizontalScale(path), sy = word.height * 0.79, pad = size * 0.32;
+    const sx = word.fit && path.right > 0 ? rect.width / zoom / path.right : size * horizontalScale(path);
+    const sy = word.height * 0.79, pad = size * 0.32;
     canvas.width = Math.ceil(
       (Math.max(rect.width / zoom, path.right * sx) + pad * 2) * ratio
     );
@@ -511,6 +543,8 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
     doc.removeEventListener("selectionchange", caret);
     root.removeEventListener("focus", caret);
     root.removeEventListener("blur", caret);
+    root.removeEventListener("focusin", relayout);
+    root.removeEventListener("focusout", relayout);
     win.removeEventListener("scroll", relayout, true);
     win.removeEventListener("resize", relayout);
     contrast.removeEventListener("change", relayout);
@@ -552,6 +586,8 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
       doc.addEventListener("selectionchange", caret);
       root.addEventListener("focus", caret);
       root.addEventListener("blur", caret);
+      root.addEventListener("focusin", relayout);
+      root.addEventListener("focusout", relayout);
       win.addEventListener("scroll", relayout, true);
       win.addEventListener("resize", relayout);
       contrast.addEventListener("change", relayout);
@@ -566,7 +602,8 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
       changes.observe(root, {
         childList: true,
         subtree: true,
-        characterData: true
+        characterData: true,
+        attributeFilter: ["class", "style", "hidden", "contenteditable"]
       });
       refresh();
     }).catch((error) => {
@@ -590,6 +627,7 @@ export {
   capitalModes,
   defaults,
   hands,
+  livePreviewSelector,
   mountCursiveTyping,
   timings,
   typingOptions

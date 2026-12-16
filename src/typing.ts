@@ -1,4 +1,4 @@
-import { contentType } from './typing-elements';
+import { callout, contentType, editingCell, tableCell, widgetType } from './typing-elements';
 import bytes from '../vendor/cursive.wasm';
 
 export const hands = [
@@ -173,12 +173,31 @@ export interface TypingLayer {
   dispose(): void;
 }
 
+/** Live Preview owns both editable lines and non-editable rendered widgets. */
+export const livePreviewSelector = [':scope > .cm-line', tableCell, callout].join(',');
+
 const key = 'inkcommons-cursive';
-const excluded =
-  'code,pre,button,svg,math,.math,.MathJax,.diagram,.code-cell,[data-raw],[contenteditable=false],.ardoisix-syntax,.cm-inline-code,.cm-math,.cm-url,.cm-formatting,.cm-comment,.cm-hashtag,.cm-tag,.tag,.cm-hmd-codeblock,.cm-hmd-frontmatter';
+const excluded = [
+  'code,pre,button,input,textarea,select,svg,math,mjx-container,.math,.MathJax',
+  '.HyperMD-codeblock,.HyperMD-frontmatter,.diagram,.code-cell,[data-raw]',
+  '.internal-embed,.inkcommons-live-widget,.ardoisix-syntax',
+  '.cm-inline-code,.cm-math,.cm-url,.cm-formatting,.cm-comment,.cm-hashtag',
+  '.cm-tag,.tag,.cm-hmd-codeblock,.cm-hmd-frontmatter',
+].join(',');
 const links = 'a,.cm-link,.cm-hmd-internal-link';
-function skip(element: Element, options: TypingOptions) {
+function skip(element: Element, options: TypingOptions, widget?: Element) {
   if (element.closest(excluded)) return true;
+  // Only ignore the read-only boundary enclosing a known rendered block.
+  // Nested editors, other embeds and controls still belong to the host.
+  const boundary = element.closest('[contenteditable=false]');
+  if (boundary && !widget) return true;
+  if (widget && boundary && !boundary.contains(widget) &&
+      !boundary.matches('.table-cell-wrapper,.callout,.callout-title,.callout-content'))
+    return true;
+  if (widget) {
+    const nested = element.closest('.cm-embed-block,.cm-table-widget,.cm-editor,[contenteditable=true]');
+    if (nested && !nested.contains(widget)) return true;
+  }
   const link = element.closest(links);
   // Only a rendered label is a candidate. Keep the target and delimiters
   // native while the user is editing Markdown. Never replace the link.
@@ -198,6 +217,7 @@ interface Word {
   color: string;
   size: number;
   height: number;
+  fit: boolean;
   path: Path;
   carried?: Set<number>;
   trailing: boolean;
@@ -366,7 +386,13 @@ export function mountCursiveTyping(
     zoom = 1,
   ): Word[] {
     const words: Word[] = [];
-    const type = contentType(line);
+    const widget = widgetType(line);
+    // Widget ranges have no editable document positions. Keep their native
+    // wrapping and never send them to a host's word-spacing callback.
+    if (widget && metrics) return words;
+    if (widget === 'tables' && editingCell(line)) return words;
+    if (widget === 'callouts' && line.parentElement?.closest(callout)) return words;
+    const type = widget ?? contentType(line);
     if (!type || !opts.elements[type]) return words;
     const previous = oldText.get(line) ?? '';
     const value = line.textContent ?? '';
@@ -375,6 +401,7 @@ export function mountCursiveTyping(
     let start = 0,
       end = 0;
     if (
+      !widget &&
       animate &&
       value !== previous &&
       line.contains(doc.getSelection()?.focusNode ?? null)
@@ -403,10 +430,10 @@ export function mountCursiveTyping(
         base = offset;
       offset += part.length;
       const parent = node.parentElement;
-      if (!parent || skip(parent, opts)) continue;
+      if (!parent || skip(parent, opts, widget ? line : undefined)) continue;
       const style = win.getComputedStyle(parent);
       const size = parseFloat(style.fontSize);
-      if (!(size > 0)) continue;
+      if (!(size > 0) || style.visibility !== 'visible') continue;
       // Preserve text boundaries for the editor. Let the engine decide which
       // numbers, punctuation and symbols have strokes. Unsupported runs stay native.
       for (const match of part.matchAll(
@@ -474,6 +501,7 @@ export function mountCursiveTyping(
           color: style.color,
           size,
           height: inkHeight(style),
+          fit: !!widget || (type === 'headings' && !alignWords),
           path,
           from: normalized(start),
           to: normalized(end),
@@ -491,10 +519,12 @@ export function mountCursiveTyping(
     const ratio = Math.min(3, Math.max(1, win.devicePixelRatio));
     // The host can zoom the page independently of the display pixel ratio.
     const zoom = origin.width || 1;
-    // Anchor the nib to the native word start. Only the backing surface
-    // grows as we type. Neither axis depends on the current word bounds.
-    const sx = size * horizontalScale(path),
-      sy = word.height * 0.79,
+    // Fit rendered words to their native advances. In the editable text
+    // keep the pen scale stable as letters are added to the same word.
+    const sx = word.fit && path.right > 0
+      ? rect.width / zoom / path.right
+      : size * horizontalScale(path);
+    const sy = word.height * 0.79,
       pad = size * 0.32;
     canvas.width = Math.ceil(
       (Math.max(rect.width / zoom, path.right * sx) + pad * 2) * ratio,
@@ -666,6 +696,8 @@ export function mountCursiveTyping(
     doc.removeEventListener('selectionchange', caret);
     root.removeEventListener('focus', caret);
     root.removeEventListener('blur', caret);
+    root.removeEventListener('focusin', relayout);
+    root.removeEventListener('focusout', relayout);
     win.removeEventListener('scroll', relayout, true);
     win.removeEventListener('resize', relayout);
     contrast.removeEventListener('change', relayout);
@@ -710,6 +742,8 @@ export function mountCursiveTyping(
         doc.addEventListener('selectionchange', caret);
         root.addEventListener('focus', caret);
         root.addEventListener('blur', caret);
+        root.addEventListener('focusin', relayout);
+        root.addEventListener('focusout', relayout);
         win.addEventListener('scroll', relayout, true);
         win.addEventListener('resize', relayout);
         contrast.addEventListener('change', relayout);
@@ -725,6 +759,7 @@ export function mountCursiveTyping(
           childList: true,
           subtree: true,
           characterData: true,
+          attributeFilter: ['class', 'style', 'hidden', 'contenteditable'],
         });
         refresh();
       })

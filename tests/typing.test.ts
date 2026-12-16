@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { contentType } from '../src/typing-elements';
-import { defaults, typingOptions } from '../src/typing';
+import { contentType, editingCell, widgetType } from '../src/typing-elements';
+import { defaults, livePreviewSelector, typingOptions } from '../src/typing';
 
 vi.mock('../vendor/cursive.wasm', () => ({ default: new Uint8Array() }));
 
@@ -40,4 +40,22 @@ it.each([
   const block = document.createElement('div');
   block.className = 'cm-line ' + classes;
   expect(contentType(block)).toBe(expected);
+});
+
+it('selects rendered cells and callouts without opening unrelated embeds', () => {
+  const root = document.createElement('div');
+  root.innerHTML = `
+    <div class="cm-line HyperMD-header-2">Title</div>
+    <div class="cm-embed-block cm-table-widget" contenteditable="false">
+      <table><tr><th>Title</th><td>Cell</td></tr></table>
+    </div>
+    <div class="cm-embed-block" contenteditable="false"><div class="callout">Note</div></div>
+    <div class="cm-embed-block" contenteditable="false">Other</div>`;
+  const blocks = Array.from(root.querySelectorAll(livePreviewSelector));
+  expect(blocks.map(block => widgetType(block) ?? contentType(block)))
+    .toEqual(['headings', 'tables', 'tables', 'callouts']);
+  const cell = blocks[2];
+  expect(editingCell(cell)).toBe(false);
+  cell.innerHTML = '<div contenteditable="true">Edit</div>';
+  expect(editingCell(cell)).toBe(true);
 });

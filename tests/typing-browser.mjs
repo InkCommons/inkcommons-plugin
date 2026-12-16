@@ -116,6 +116,28 @@ try {
     root.dispatchEvent(new CompositionEvent('compositionend')),
   );
   await page.waitForFunction(() => words().includes('A'));
+  // Compare the actual ink at the start of the word, not the width
+  // of the backing canvas, which must grow to fit the appended letters.
+  for (const hand of await page.evaluate(() => ink.hands)) {
+    await page.evaluate((hand) => {
+      root.lastElementChild.textContent = 'La';
+      view.configure({ ...options, hand, animate: false });
+    }, hand);
+    await page.waitForFunction(() => words().includes('La'));
+    const prefix = () =>
+      page.evaluate(() => {
+        const c = document.querySelector('main canvas:last-of-type');
+        const box = c.getBoundingClientRect();
+        const ink = c.getContext('2d').getImageData(0, 0, 14, c.height);
+        return [box.x, box.y, ...ink.data.filter((_, i) => i % 4 === 3)];
+      });
+    const first = await prefix();
+    assert.ok(first.slice(2).some(Boolean));
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('plume');
+    await page.waitForFunction(() => words().includes('Laplume'));
+    assert.deepEqual(await prefix(), first, hand);
+  }
   await page.evaluate(() => view.configure(ink.defaults));
   assert.deepEqual(await page.evaluate(() => words()), ['Paris']);
   await page.evaluate(() => {

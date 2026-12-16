@@ -75,8 +75,8 @@ function loadEngine(): Promise<Engine> {
 interface Path {
   points: Float64Array;
   marks: Uint8Array;
-  left: number;
-  width: number;
+  stretch: number;
+  right: number;
 }
 function layout(
   engine: Engine,
@@ -91,6 +91,8 @@ function layout(
   new Uint8Array(engine.memory.buffer, ptr, 512).set(buffer);
   const pen = engine.preset(id);
   const preset = new Float64Array(engine.memory.buffer, pen, 6);
+  // Capture before layout can grow the WebAssembly memory.
+  const stretch = preset[1];
   engine.set_writer(+opts.left, 0, 0, 0, 0);
   const schedule = [opts.accents, opts.dots, opts.tBars].reduce(
     (bits, mode, index) => bits | ((timings.indexOf(mode) + 1) << (index * 2)),
@@ -105,10 +107,8 @@ function layout(
     address,
     count * 6,
   ).slice();
-  let left = Infinity,
-    right = -Infinity;
+  let right = 0;
   for (let i = 0; i < points.length; i += 6) {
-    left = Math.min(left, points[i]);
     right = Math.max(right, points[i]);
   }
   const marks = new Uint8Array(
@@ -116,7 +116,7 @@ function layout(
     engine.mark_timings(),
     count,
   ).slice();
-  return { points, marks, left, width: Math.max(right - left, 0.1) };
+  return { points, marks, stretch, right };
 }
 
 export interface TypingLayer {
@@ -400,21 +400,27 @@ export function mountCursiveTyping(
     const ratio = Math.min(3, Math.max(1, win.devicePixelRatio));
     // The host can zoom the page independently of the display pixel ratio.
     const zoom = origin.width || 1;
-    const height = 2.12 * size,
-      width = rect.width / zoom + 4;
-    canvas.width = Math.ceil(width * ratio);
-    canvas.height = Math.ceil(height * ratio);
+    // Anchor the nib to the native word start. Only the backing surface
+    // grows as we type. Neither axis depends on the current word bounds.
+    const sx = (size * 0.77) / path.stretch,
+      sy = size * 0.79,
+      pad = size * 0.32;
+    canvas.width = Math.ceil(
+      (Math.max(rect.width / zoom, path.right * sx) + pad * 2) * ratio,
+    );
+    canvas.height = Math.ceil(2.64 * size * ratio);
+    const width = canvas.width / ratio,
+      height = canvas.height / ratio;
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
-    const tx = (rect.left - origin.left) / zoom - 2;
+    const tx = (rect.left - origin.left) / zoom - pad;
     const ty = (rect.top - origin.top + rect.height / 2) / zoom - height / 2;
     canvas.style.transform = 'translate(' + tx + 'px,' + ty + 'px)';
     ctx.scale(ratio, ratio);
     ctx.strokeStyle = color;
     ctx.lineCap = 'round';
-    const p = path.points,
-      sx = (width - 4) / path.width,
-      sy = size * 0.79;
+    const p = path.points;
+    const baseline = height / 2 + size * 0.23;
     const plan = scheduleWord(word);
     const draw = (elapsed: number) => {
       ctx.clearRect(0, 0, width, height);
@@ -430,8 +436,8 @@ export function mountCursiveTyping(
               (elapsed - movingPoint[0]) / (movingPoint[1] - movingPoint[0]),
             )
           : 1;
-        const x = 2 + (p[j - 6] - path.left) * sx,
-          y = size * 1.29 + p[j - 5] * sy;
+        const x = pad + p[j - 6] * sx,
+          y = baseline + p[j - 5] * sy;
         ctx.lineWidth = Math.max(
           0.85 / ratio,
           sy * (0.012 + (0.078 * (p[j + 2] + p[j - 4])) / 2),

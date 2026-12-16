@@ -26,6 +26,17 @@ try {
   const status = await page.evaluate(async () => { const handle = window.inkTest.plugin.mountPreview(document.getElementById('preview'), window.inkTest.context, 'occ'); window.preview = handle; return handle.ready; });
   assert.equal(status.status, 'ready'); assert.ok(await page.locator('#preview svg path').count());
   assert.equal(await page.evaluate(() => window.browserStorageReads), 0); assert.deepEqual(errors, []);
-  await page.evaluate(() => { window.preview.dispose(); window.inkTest.plugin.dispose(); });
+  await page.evaluate(() => { window.preview.dispose(); window.creation = window.inkTest.plugin.create(window.inkTest.context); });
+  await dialog.waitFor({ timeout: 15000 });
+  await dialog.getByRole('button', { name: 'More tools' }).click();
+  await dialog.getByRole('button', { name: 'Mermaid diagram' }).click();
+  const mermaid = page.getByRole('dialog', { name: 'Mermaid diagram' });
+  await mermaid.getByRole('textbox', { name: 'Mermaid source' }).fill('flowchart LR\nA-->B');
+  await mermaid.getByRole('button', { name: 'Render Mermaid' }).click();
+  await mermaid.waitFor({ state: 'detached' });
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  assert.equal((await page.evaluate(() => window.creation)).status, 'created');
+  assert.match(await page.evaluate(() => window.inkTest.getContent()), /flowchart LR/);
+  await page.evaluate(() => window.inkTest.plugin.dispose());
   console.log('Shared editor, opaque token, host creation, reference insertion and preview: OK');
 } finally { await browser.close(); }

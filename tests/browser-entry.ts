@@ -7,6 +7,7 @@ const attachment = { id: 'a', path: 'notes/ink.inkml', revision: 'r1', format: '
 const host: any = {
   editorContainer: () => document.getElementById('editor')!, reportResult: () => {},
   editorStorage: { getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value), removeItem: (key: string) => preferences.delete(key) },
+  renderMermaid: async () => ({ status: 'rendered', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect x="0" y="0" width="100" height="50"/></svg>', width: 100, height: 50 }),
   validateContext: async () => ({ status: 'valid' }),
   createAttachmentConditionally: async (_context: unknown, input: { content: string }) => { content = input.content; return { status: 'created', attachment }; },
   insertReferenceConditionally: async (_context: unknown, input: { selectionToken: unknown }) => { if (input.selectionToken !== token) throw new Error('Opaque token changed'); return { status: 'inserted', occurrenceToken: 'occ' }; },

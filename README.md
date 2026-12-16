@@ -44,3 +44,5 @@ The shared low-level InkML codec normalizes some inputs and is not a lossless ed
 The package targets browser DOM and WebView hosts. Its tests use synthetic input; they do not establish native Rust support, complete mobile interoperability or behavior on every physical stylus. InkCommons Core and this package are MIT licensed; the core's third-party notices are in its `THIRD-PARTY-LICENSES` directory.
 
 For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md). It is not implemented by this plugin release.
+
+This build pins InkCommons Core to a commit on its main branch. The host may optionally provide `renderMermaid`; its renderer must run without network access and return the passive SVG profile described by Core. Until a host supplies and validates that renderer, Mermaid controls are unavailable.

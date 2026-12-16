@@ -55,7 +55,7 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
     if (disposed || external?.aborted) abort(); else external?.addEventListener('abort', abort, { once: true });
     return { signal: controller.signal, done: () => { pending.delete(controller); external?.removeEventListener('abort', abort); } };
   };
-  const editorOptions = (signal: AbortSignal): HostDrawOptions => ({ tool: 'free', sketch: true, full: true, ink: 'full', expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage });
+  const editorOptions = (signal: AbortSignal): HostDrawOptions => ({ tool: 'free', sketch: true, full: true, ink: 'full', expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage, renderMermaid: host.renderMermaid });
   const validate = async (context: InkContext, call: CallOptions): Promise<DefiniteFailure | null> => {
     if (call.signal.aborted) return cancelled();
     try { const result = await host.validateContext(context, call); return result.status === 'valid' ? (call.signal.aborted ? cancelled() : null) : result; }

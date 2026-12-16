@@ -16,7 +16,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('request', (r) => errors.push(r.url()));
   page.setDefaultTimeout(5000);
-  await page.setContent(`<main><div class="ProseMirror" contenteditable><p>École <code>code</code> <a href="#">lien</a></p><p>Le mot</p></div></main>
+  await page.setContent(`<main><div class="ProseMirror" contenteditable><p>École <code>code</code> <a href="#">lien</a></p><p>Le mot.</p></div></main>
     <aside><div class="cm-content" contenteditable><div class="cm-line HyperMD-frontmatter">Title</div><div class="cm-line"><span class="cm-hmd-internal-link">Link</span> Paris</div></div></aside>`);
   await page.addStyleTag({ path: 'typing.css' });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -42,6 +42,9 @@ try {
   });
   assert.equal(await page.locator('canvas').count(), 0);
   assert.deepEqual(await page.evaluate(() => options), {
+    accents: 'lift',
+    dots: 'lift',
+    tBars: 'lift',
     enabled: false,
     speed: 1,
     animate: true,
@@ -67,7 +70,7 @@ try {
   ]);
   await page.locator('p').last().click();
   await page.keyboard.press('End');
-  await page.keyboard.type(' Z');
+  await page.keyboard.type('Z');
   await page.waitForFunction(() => words().includes('Z') && alpha() > 0);
   const pen = page.locator('main .inkcommons-pen');
   assert.ok(await pen.isVisible());
@@ -77,14 +80,27 @@ try {
   const partial = await page.evaluate(() => alpha());
   await page.waitForTimeout(1100);
   assert.ok((await page.evaluate(() => alpha())) > partial);
-  assert.equal(await page.locator('p').last().textContent(), 'Le mot Z');
+  assert.equal(await page.locator('p').last().textContent(), 'Le mot.Z');
   await page.evaluate(() => view.configure({ ...options, left: true }));
   await page.waitForFunction(() =>
     document.querySelector('main .inkcommons-pen.is-left'),
   );
   assert.ok((await pen.boundingBox()).x < early.x);
   await page.keyboard.press('Control+z');
-  assert.equal(await page.locator('p').last().textContent(), 'Le mot');
+  assert.equal(await page.locator('p').last().textContent(), 'Le mot.');
+  // A deferred dot stays absent after the body of the i is complete.
+  await page.evaluate(() =>
+    view.configure({ ...options, dots: 'word', speed: 1 }),
+  );
+  await page.waitForTimeout(100);
+  await page.keyboard.type('i');
+  await page.waitForFunction(() => words().includes('i'));
+  await page.waitForTimeout(360);
+  const stem = await page.evaluate(() => alpha());
+  await page.waitForTimeout(520);
+  assert.ok((await page.evaluate(() => alpha())) > stem);
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => !words().includes('i'));
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.keyboard.type(' A');
   await page.waitForFunction(() => words().includes('A'));

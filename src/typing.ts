@@ -8,7 +8,15 @@ export const hands = [
   'manuscript',
 ] as const;
 export type Hand = (typeof hands)[number];
+export const timings = ['letter', 'lift', 'word'] as const;
+export type MarkTiming = (typeof timings)[number];
+function timing(value: unknown): MarkTiming {
+  return timings.find((t) => t === value) ?? 'lift';
+}
 export interface TypingOptions {
+  accents: MarkTiming;
+  dots: MarkTiming;
+  tBars: MarkTiming;
   enabled: boolean;
   animate: boolean;
   hand: Hand;
@@ -17,6 +25,9 @@ export interface TypingOptions {
   pen: boolean;
 }
 export const defaults: Readonly<TypingOptions> = Object.freeze({
+  accents: 'lift',
+  dots: 'lift',
+  tBars: 'lift',
   enabled: false,
   animate: true,
   hand: 'connected',
@@ -29,6 +40,9 @@ export function typingOptions(input: unknown): TypingOptions {
     input && typeof input === 'object' ? input : {}
   ) as Partial<TypingOptions>;
   return {
+    accents: timing(opts.accents),
+    dots: timing(opts.dots),
+    tBars: timing(opts.tBars),
     enabled: opts.enabled === true,
     animate: opts.animate !== false,
     hand: hands.find((h) => h === opts.hand) ?? defaults.hand,
@@ -48,6 +62,8 @@ interface Engine {
   set_writer(...args: number[]): number;
   layout(...args: number[]): number;
   points(): number;
+  set_marks(bits: number): number;
+  mark_timings(): number;
 }
 let compiled: Promise<Engine> | undefined;
 function loadEngine(): Promise<Engine> {
@@ -58,6 +74,7 @@ function loadEngine(): Promise<Engine> {
 
 interface Path {
   points: Float64Array;
+  marks: Uint8Array;
   left: number;
   width: number;
 }
@@ -75,6 +92,11 @@ function layout(
   const pen = engine.preset(id);
   const preset = new Float64Array(engine.memory.buffer, pen, 6);
   engine.set_writer(+opts.left, 0, 0, 0, 0);
+  const schedule = [opts.accents, opts.dots, opts.tBars].reduce(
+    (bits, mode, index) => bits | ((timings.indexOf(mode) + 1) << (index * 2)),
+    0,
+  );
+  engine.set_marks(schedule);
   const count = engine.layout(buffer.length, id, ...preset, 0.84, 0, 0, 7);
   if (!count) return null;
   const address = engine.points();
@@ -89,7 +111,12 @@ function layout(
     left = Math.min(left, points[i]);
     right = Math.max(right, points[i]);
   }
-  return { points, left, width: Math.max(right - left, 0.1) };
+  const marks = new Uint8Array(
+    engine.memory.buffer,
+    engine.mark_timings(),
+    count,
+  ).slice();
+  return { points, marks, left, width: Math.max(right - left, 0.1) };
 }
 
 export interface TypingLayer {
@@ -107,10 +134,63 @@ interface Word {
   color: string;
   size: number;
   path: Path;
+  carried?: Set<number>;
+  trailing: boolean;
+  pending: Set<number>;
   from: number;
   to: number;
 }
-type Paint = (progress: number) => void;
+interface Paint {
+  duration: number;
+  draw: (elapsed: number) => void;
+}
+
+// Reuse the engine's exact stroke order. During an edit, only newly typed
+// letters and unfinished marks participate in the playback clock.
+function scheduleWord(word: Word) {
+  const {
+    path: { points: p, marks },
+    from,
+    to,
+    carried,
+    pending,
+    trailing,
+  } = word;
+  if (to <= from && !carried?.size) return null;
+  let lastBody = 0;
+  const groups = new Map<number, number[]>();
+  for (let i = 1; i < marks.length; i++) {
+    if (!p[i * 6 + 4]) continue;
+    const letter = p[i * 6 + 5];
+    if (!marks[i]) lastBody = i;
+    if ((letter < from || letter >= to) && !(marks[i] && carried?.has(letter)))
+      continue;
+    const id = marks[i] ? ~letter : letter;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)!.push(i);
+  }
+  if (!groups.size) return null;
+  const times = new Map<number, [number, number]>();
+  let duration = 0;
+  for (const [id, indices] of groups) {
+    const first = indices[0];
+    if (marks[first] > 1 && first > lastBody && trailing) {
+      duration = Math.max(duration, 620);
+      pending.add(~id);
+    }
+    const span = id < 0 ? 145 : 260;
+    const delta = (i: number) => Math.max(0.01, p[i * 6 + 3] - p[i * 6 - 3]);
+    const total = indices.reduce((n, i) => n + delta(i), 0);
+    let at = duration;
+    for (const i of indices) {
+      const next = at + (span * delta(i)) / total;
+      times.set(i, [at, next]);
+      at = next;
+    }
+    duration += span;
+  }
+  return { times, duration };
+}
 
 /** The editor owns its DOM and history. Only paint ranges and a sibling layer. */
 export function mountCursiveTyping(
@@ -138,6 +218,10 @@ export function mountCursiveTyping(
     motion = 0;
   const theme = new win.MutationObserver(() => refresh());
   const cache = new Map<string, Path | null>();
+  const delayed = new WeakMap<
+    Element,
+    { at: number; end: number; letters: Set<number> }
+  >();
   let oldText = new WeakMap<Element, string>();
   let owned: Range[] = [];
   const resize = new win.ResizeObserver(() => refresh());
@@ -243,6 +327,8 @@ export function mountCursiveTyping(
       end = value.length - suffix;
       if (end - start > 16) end = start;
     }
+    const prior = delayed.get(line);
+    delayed.delete(line);
     const walker = doc.createTreeWalker(line, win.NodeFilter.SHOW_TEXT);
     let offset = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -281,7 +367,18 @@ export function mountCursiveTyping(
         const rel = base + pos;
         const normalized = (index: number) =>
           word.slice(0, Math.max(0, index - rel)).normalize('NFC').length;
+        const carried =
+          prior && prior.at === rel && prior.end === start && end > start
+            ? prior.letters
+            : undefined;
+        const trailing = end === value.length && end === rel + word.length;
+        const pending = new Set<number>();
+        if (trailing && end > start)
+          delayed.set(line, { at: rel, end, letters: pending });
         words.push({
+          carried,
+          pending,
+          trailing,
           range,
           rect,
           color: style.color,
@@ -318,28 +415,20 @@ export function mountCursiveTyping(
     const p = path.points,
       sx = (width - 4) / path.width,
       sy = size * 0.79;
-    const moving = to > from;
-    let first = Infinity,
-      last = -Infinity;
-    if (moving) {
-      for (let j = 6; j < p.length; j += 6) {
-        if (p[j + 4] && p[j + 5] >= from && p[j + 5] < to) {
-          first = Math.min(first, p[j - 3]);
-          last = p[j + 3];
-        }
-      }
-    }
-    const draw = (progress: number) => {
+    const plan = scheduleWord(word);
+    const draw = (elapsed: number) => {
       ctx.clearRect(0, 0, width, height);
       let tipX = NaN,
         tipY = NaN;
-      const until = first + (last - first) * progress;
       for (let j = 6; j < p.length; j += 6) {
         if (!p[j + 4]) continue;
-        const movingPoint = moving && p[j + 5] >= from && p[j + 5] < to;
-        if (movingPoint && p[j - 3] >= until) continue;
+        const movingPoint = plan?.times.get(j / 6);
+        if (movingPoint && elapsed < movingPoint[0]) continue;
         const t = movingPoint
-          ? Math.min(1, (until - p[j - 3]) / (p[j + 3] - p[j - 3]))
+          ? Math.min(
+              1,
+              (elapsed - movingPoint[0]) / (movingPoint[1] - movingPoint[0]),
+            )
           : 1;
         const x = 2 + (p[j - 6] - path.left) * sx,
           y = size * 1.29 + p[j - 5] * sy;
@@ -367,10 +456,10 @@ export function mountCursiveTyping(
           placePen(tipX, tipY);
       }
     };
-    draw(moving ? 0 : 1);
+    draw(0);
     overlay.append(canvas);
     owned.push(word.range);
-    return moving ? draw : null;
+    return plan ? { draw, duration: plan.duration } : null;
   }
 
   function redraw() {
@@ -407,14 +496,15 @@ export function mountCursiveTyping(
       }
       if (moving.length) {
         const start = win.performance.now();
+        const duration = Math.max(...moving.map((step) => step.duration));
         const tick = (now: number) => {
-          const progress = Math.max(
-            0,
-            Math.min(1, ((now - start) * opts.speed) / 260),
-          );
-          for (const step of moving) step(progress);
-          if (progress < 1) motion = win.requestAnimationFrame(tick);
-          else if (opts.pen) caret();
+          const elapsed = Math.max(0, (now - start) * opts.speed);
+          for (const step of moving) step.draw(elapsed);
+          if (elapsed < duration) motion = win.requestAnimationFrame(tick);
+          else {
+            for (const word of words) word.pending.clear();
+            if (opts.pen) caret();
+          }
         };
         motion = win.requestAnimationFrame(tick);
       }

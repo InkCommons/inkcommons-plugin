@@ -1,6 +1,11 @@
 export declare const hands: readonly ["everyday", "connected", "anglaise", "ronde", "manuscript"];
 export type Hand = (typeof hands)[number];
+export declare const timings: readonly ["letter", "lift", "word"];
+export type MarkTiming = (typeof timings)[number];
 export interface TypingOptions {
+    accents: MarkTiming;
+    dots: MarkTiming;
+    tBars: MarkTiming;
     enabled: boolean;
     animate: boolean;
     hand: Hand;

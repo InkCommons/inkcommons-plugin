@@ -52,6 +52,10 @@ try {
     left: false,
     pen: false,
     links: false,
+    elements: {
+      paragraphs: true, lists: true, tasks: true, quotes: true,
+      headings: true, tables: true, callouts: true, footnotes: true,
+    },
     ornateCapitals: 'sentence',
   });
   await page.evaluate(() => {

@@ -2,9 +2,11 @@ import { createInkCommonsPlugin } from '../src/index';
 const token = { opaque: 'selection' };
 const context = { vaultId: 'v', epoch: { n: 1 }, noteId: 'n', noteRevision: { v: 1 }, selectionToken: token };
 let content = '';
+const preferences = new Map<string, string>([['pwo.draw.pressure', '0']]);
 const attachment = { id: 'a', path: 'notes/ink.inkml', revision: 'r1', format: 'inkml' as const };
 const host: any = {
   editorContainer: () => document.getElementById('editor')!, reportResult: () => {},
+  editorStorage: { getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value), removeItem: (key: string) => preferences.delete(key) },
   validateContext: async () => ({ status: 'valid' }),
   createAttachmentConditionally: async (_context: unknown, input: { content: string }) => { content = input.content; return { status: 'created', attachment }; },
   insertReferenceConditionally: async (_context: unknown, input: { selectionToken: unknown }) => { if (input.selectionToken !== token) throw new Error('Opaque token changed'); return { status: 'inserted', occurrenceToken: 'occ' }; },
@@ -12,4 +14,4 @@ const host: any = {
   replaceAttachmentConditionally: async () => ({ status: 'saved', attachment }),
   removeReferenceConditionally: async () => ({ status: 'removed' }),
 };
-(window as any).inkTest = { plugin: createInkCommonsPlugin(host), context, getContent: () => content };
+(window as any).inkTest = { plugin: createInkCommonsPlugin(host), context, preferences, getContent: () => content };

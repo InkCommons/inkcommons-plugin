@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Use the shared host-only editor and support injected per-host editor storage.
+- Export the SVG safety check for host adapters.
+
 ## 0.1.0
 
 - Add an experimental host contract, opaque note/selection tokens and explicit uncertain outcomes.

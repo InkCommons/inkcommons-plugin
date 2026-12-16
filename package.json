@@ -1,6 +1,6 @@
 {
   "name": "@inkcommons/plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "MIT",
   "exports": {
@@ -24,7 +24,7 @@
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
-    "@inkcommons/core": "github:InkCommons/inkcommons-core#7ae8b8e925b283b3b0e4b9a33fcff8e1a95e42f4"
+    "@inkcommons/core": "github:InkCommons/inkcommons-core#f9da9e59cf96672108b5c47c7d57ae1c33491468"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

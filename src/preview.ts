@@ -1,5 +1,5 @@
 import { fromInkml } from '@inkcommons/core';
-import { drawingFormat, drawingSvg, drawingStatus } from '@inkcommons/core/editor';
+import { drawingFormat, drawingSvg, drawingStatus } from '@inkcommons/core/editor/host';
 import type { EditResult, InkContext, InkHost, RemoveResult } from './host';
 import { ReplayControls } from './replay-controls';
 import { surface, render } from './surface';

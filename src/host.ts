@@ -1,3 +1,5 @@
+import type { EditorStorage } from '@inkcommons/core/editor/host';
+
 /** All opaque values belong to the host and are returned without inspection or copying. */
 export interface InkContext {
   readonly vaultId: string;
@@ -32,6 +34,8 @@ export interface CallOptions { signal: AbortSignal }
  * Otherwise it must return unknown. Throwing during a mutation is treated as unknown.
  */
 export interface InkHost {
+  /** Optional per-host persistence for pressure preferences and remembered signatures. */
+  editorStorage?: EditorStorage;
   /** Deliver command outcomes, including late unlinked or unknown results, to the user. */
   reportResult(result: EditResult | RemoveResult): void;
   editorContainer(context: InkContext): HTMLElement;

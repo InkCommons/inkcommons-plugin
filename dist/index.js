@@ -1,5 +1,5 @@
 // src/plugin.ts
-import { emptyDrawing, toInkml, drawingFormat as drawingFormat2, editDrawing, editDrawingResult, flattenInkTiming } from "@inkcommons/core/editor";
+import { emptyDrawing, toInkml, drawingFormat as drawingFormat2, editDrawing, editDrawingResult, flattenInkTiming } from "@inkcommons/core/editor/host";
 
 // src/safe-svg.ts
 function requireSafeSvg(svg) {
@@ -20,7 +20,7 @@ function requireSafeSvg(svg) {
 
 // src/preview.ts
 import { fromInkml } from "@inkcommons/core";
-import { drawingFormat, drawingSvg, drawingStatus } from "@inkcommons/core/editor";
+import { drawingFormat, drawingSvg, drawingStatus } from "@inkcommons/core/editor/host";
 
 // src/replay.ts
 function makeTimeline(drawing) {
@@ -201,7 +201,7 @@ var ReplayControls = class {
 };
 
 // src/surface.ts
-import { pictureSvg } from "@inkcommons/core/editor";
+import { pictureSvg } from "@inkcommons/core/editor/host";
 var svgNs = "http://www.w3.org/2000/svg";
 function previewBounds(drawing, options = {}) {
   const original = { x: drawing.originX ?? 0, y: drawing.originY ?? 0, width: drawing.width, height: drawing.height };
@@ -414,7 +414,7 @@ function createInkCommonsPlugin(host, options = {}) {
       external?.removeEventListener("abort", abort);
     } };
   };
-  const editorOptions = (signal) => ({ tool: "free", sketch: true, full: true, ink: "full", expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing });
+  const editorOptions = (signal) => ({ tool: "free", sketch: true, full: true, ink: "full", expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage });
   const validate = async (context, call) => {
     if (call.signal.aborted) return cancelled();
     try {
@@ -655,6 +655,7 @@ export {
   makeTimeline,
   previewBounds,
   render,
+  requireSafeSvg,
   surface,
   visibleDrawing
 };

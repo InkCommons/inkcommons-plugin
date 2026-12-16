@@ -1,6 +1,6 @@
 # InkCommons Plugin
 
-Experimental browser/WebView plugin for handwritten sketches. It owns the drawing commands, preview and ink replay; the host supplies the note editor, vault, permissions, transaction boundaries and user-facing result reporting. The plugin uses the existing `@inkcommons/core/editor` entry; it does not contain a second drawing editor or register a schematic command.
+Experimental browser/WebView plugin for handwritten sketches. It owns the drawing commands, preview and ink replay; the host supplies the note editor, vault, permissions, transaction boundaries and user-facing result reporting. The plugin uses the existing shared Core editor through `@inkcommons/core/editor/host`; it does not contain a second drawing editor or register a schematic command.
 
 ## Build and use
 
@@ -14,7 +14,7 @@ const result = await plugin.create(context, { signal });
 // The caller presents the complete result, including unlinked/unknown outcomes.
 ```
 
-The host supplies `editorContainer(context)` and an `InkContext` containing stable `vaultId` and `noteId` strings and opaque `epoch`, `noteRevision` and `selectionToken` values. The plugin passes these tokens back unchanged and never converts positions or serializes them. A host may use a ProseMirror selection token or its own UTF-16 source-editor representation. `noteRevision` must include unsaved buffer changes. `validateContext` checks without consuming the selection token.
+The host supplies `editorContainer(context)` and an `InkContext` containing stable `vaultId` and `noteId` strings and opaque `epoch`, `noteRevision` and `selectionToken` values. The plugin passes these tokens back unchanged and never converts positions or serializes them. A host may use a ProseMirror selection token or its own UTF-16 source-editor representation. `noteRevision` must include unsaved buffer changes. `validateContext` checks without consuming the selection token. The optional `editorStorage` capability stores pressure preferences and explicitly remembered signatures; without it, the host-only editor does not persist them or use browser storage.
 
 `create` defaults to `storage: 'attachment'`. `createAttachmentConditionally` writes the full InkML or SVG, and `insertReferenceConditionally` must atomically revalidate the context and consume the selection token while inserting an undoable reference. `attachment.path` is a raw vault-relative path, not an encoded URL; the host chooses encoding, relative-link syntax and label. Undoing the note transaction does not delete the attachment. Hosts that cannot store attachments may explicitly request `create(context, { storage: 'inline' })` and provide `insertInlineInkConditionally`, which inserts full InkML in one undoable note transaction. This first version supports **creation only** for inline ink: inline editing, preview and removal require a future occurrence contract. If a composite SVG is produced in inline mode, `unsupported` includes the SVG `draft` for an explicit host choice; it is not silently converted or discarded.
 

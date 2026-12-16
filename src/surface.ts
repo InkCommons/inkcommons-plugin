@@ -1,5 +1,5 @@
 import type { Drawing } from '@inkcommons/core';
-import { pictureSvg } from '@inkcommons/core/editor';
+import { pictureSvg } from '@inkcommons/core/editor/host';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 export interface PreviewOptions { crop?: boolean; padding?: number }

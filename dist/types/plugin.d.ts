@@ -1,4 +1,4 @@
-import { editDrawingResult } from '@inkcommons/core/editor';
+import { editDrawingResult } from '@inkcommons/core/editor/host';
 import type { CreateResult, EditResult, FlattenResult, InkContext, InkHost, RemoveResult } from './host';
 import { type PreviewHandle, type PreviewOptions } from './preview';
 type DrawingEditResult = Awaited<ReturnType<typeof editDrawingResult>>;

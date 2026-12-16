@@ -27,7 +27,7 @@
     "@inkcommons/core": "github:InkCommons/inkcommons-core#f9da9e59cf96672108b5c47c7d57ae1c33491468"
   },
   "devDependencies": {
-    "@types/node": "22.20.7",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "jsdom": "31.3.0",
     "playwright": "1.63.0",

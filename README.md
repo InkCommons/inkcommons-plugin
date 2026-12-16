@@ -45,4 +45,4 @@ The package targets browser DOM and WebView hosts. Its tests use synthetic input
 
 For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md). It is not implemented by this plugin release.
 
-During local Mermaid integration, this development branch uses `../inkcommons-core`. The host may optionally provide `renderMermaid`; its renderer must run without network access and return the passive SVG profile described by Core. Until a host supplies and validates that renderer, Mermaid controls are unavailable.
+This build pins InkCommons Core to a commit on its main branch. The host may optionally provide `renderMermaid`; its renderer must run without network access and return the passive SVG profile described by Core. Until a host supplies and validates that renderer, Mermaid controls are unavailable.

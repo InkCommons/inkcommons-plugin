@@ -24,7 +24,7 @@
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
-    "@inkcommons/core": "github:InkCommons/inkcommons-core#937159a0ac916f6e1d918ea196ce73bbea317b02"
+    "@inkcommons/core": "github:InkCommons/inkcommons-core#a259080026a8a815b00e043cdaf828a40140d40e"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

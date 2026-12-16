@@ -1,4 +1,4 @@
-import type { EditorStorage } from '@inkcommons/core/editor/host';
+import type { EditorStorage, MermaidRenderer } from '@inkcommons/core/editor/host';
 
 /** All opaque values belong to the host and are returned without inspection or copying. */
 export interface InkContext {
@@ -36,6 +36,8 @@ export interface CallOptions { signal: AbortSignal }
 export interface InkHost {
   /** Optional per-host persistence for pressure preferences and remembered signatures. */
   editorStorage?: EditorStorage;
+  /** Optional isolated local renderer; never receives vault or note capabilities. */
+  renderMermaid?: MermaidRenderer;
   /** Deliver command outcomes, including late unlinked or unknown results, to the user. */
   reportResult(result: EditResult | RemoveResult): void;
   editorContainer(context: InkContext): HTMLElement;

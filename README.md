@@ -43,7 +43,9 @@ The shared low-level InkML codec normalizes some inputs and is not a lossless ed
 
 The package targets browser DOM and WebView hosts. Its tests use synthetic input; they do not establish native Rust support, complete mobile interoperability or behavior on every physical stylus. InkCommons Core and this package are MIT licensed; the core's third-party notices are in its `THIRD-PARTY-LICENSES` directory.
 
-For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md). It is not implemented by this plugin release.
+For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md).
+
+This build pins InkCommons Core to a commit on its main branch. The host may optionally provide `renderMermaid`; its renderer must run without network access and return the passive SVG profile described by Core. Until a host supplies and validates that renderer, Mermaid controls are unavailable.
 
 ## Cursive typing
 
@@ -55,4 +57,4 @@ Choose when to draw ornate capitals with `ornateCapitals` (`sentence` by default
 
 The editor remains the source of text, selection, history and storage. The layer paints individual visible words with Canvas and hides only their corresponding text ranges via CSS Custom Highlights. Unsupported characters, long or wrapped words, raw URLs and code keep native text. The overlay matches the host's word boxes, so caret positions within ligatures are approximate. Forced colors, missing highlight support or an unavailable WebAssembly engine leave native text visible. No note content is sent over the network.
 
-The checked-in WebAssembly binary is the MIT-licensed InkCommons Cursive engine at `a3950e0327cdedbc945f8f074008ddc742188555` built with the website's `cursive/build/rebuild.sh` at `303349a30a62ee4102296e8c3e731db351726435`. Verify `vendor/cursive.wasm` against SHA-256 `fd19efb0e4528520ad77ad409c6338f93df43cce5b1f650086ff820acaebce53`. Run `npm run build`, `npm test` and `npm run test:browser` with Playwright Chromium installed.
+The checked-in WebAssembly binary is the MIT-licensed InkCommons Cursive engine at `098c12c698d3b822a41511db7c5ca7130047c0b6` built with the website's `cursive/build/rebuild.sh` at `c26c742d138237f42e57676a4f2ef79b8e51568c`. Verify `vendor/cursive.wasm` against SHA-256 `187083eb6745f38e1f3f8f81dec18184d4ad52ea954163f85c7cc9af60f6141d`. Run `npm run build`, `npm test` and `npm run test:browser` with Playwright Chromium installed.

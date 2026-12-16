@@ -414,7 +414,7 @@ function createInkCommonsPlugin(host, options = {}) {
       external?.removeEventListener("abort", abort);
     } };
   };
-  const editorOptions = (signal) => ({ tool: "free", sketch: true, full: true, ink: "full", expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage });
+  const editorOptions = (signal) => ({ tool: "free", sketch: true, full: true, ink: "full", expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage, renderMermaid: host.renderMermaid });
   const validate = async (context, call) => {
     if (call.signal.aborted) return cancelled();
     try {

@@ -51,6 +51,8 @@ try {
     hand: 'connected',
     left: false,
     pen: false,
+    links: false,
+    ornateCapitals: 'sentence',
   });
   await page.evaluate(() => {
     options = { ...options, enabled: true, speed: 0.25, pen: true };
@@ -68,6 +70,20 @@ try {
     'mot',
     'École',
   ]);
+  // A rendered link is opt-in. The original anchor receives the click.
+  await page.evaluate(() => {
+    const link = root.querySelector('a');
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      window.followed = event.target === link;
+    });
+    view.configure({ ...options, links: true });
+  });
+  await page.waitForFunction(() => words().includes('lien'));
+  await page.locator('a').click();
+  assert.ok(await page.evaluate(() => window.followed));
+  await page.evaluate(() => view.configure(options));
+  await page.waitForFunction(() => !words().includes('lien'));
   await page.locator('p').last().click();
   await page.keyboard.press('End');
   await page.keyboard.type('Z');

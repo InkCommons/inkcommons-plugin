@@ -61,3 +61,11 @@
 }
 .inkcommons-pen.is-left { transform: rotate(-142deg) }
 .inkcommons-pen[hidden] { display: none }
+/* Keep the editor's original hit target even inside a width adjustment. */
+.inkcommons-typing-host :is(.cm-underline, a[href]) .inkcommons-word {
+  pointer-events: none;
+}
+/* A transparent highlight would otherwise hide the native underline. */
+.inkcommons-typing-host :is(.cm-underline, a[href])::highlight(inkcommons-cursive) {
+  text-decoration: underline var(--link-color, LinkText);
+}

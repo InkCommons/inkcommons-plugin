@@ -8,6 +8,8 @@ export const hands = [
   'manuscript',
 ] as const;
 export type Hand = (typeof hands)[number];
+export const capitalModes = ['sentence', 'word', 'always', 'never'] as const;
+export type OrnateCapitals = (typeof capitalModes)[number];
 export const timings = ['letter', 'lift', 'word'] as const;
 export type MarkTiming = (typeof timings)[number];
 function timing(value: unknown): MarkTiming {
@@ -20,9 +22,11 @@ export interface TypingOptions {
   enabled: boolean;
   animate: boolean;
   hand: Hand;
+  ornateCapitals: OrnateCapitals;
   speed: number;
   left: boolean;
   pen: boolean;
+  links: boolean;
 }
 export const defaults: Readonly<TypingOptions> = Object.freeze({
   accents: 'lift',
@@ -31,9 +35,11 @@ export const defaults: Readonly<TypingOptions> = Object.freeze({
   enabled: false,
   animate: true,
   hand: 'connected',
+  ornateCapitals: 'sentence',
   speed: 1,
   left: false,
   pen: false,
+  links: false,
 });
 export function typingOptions(input: unknown): TypingOptions {
   const opts = (
@@ -45,6 +51,7 @@ export function typingOptions(input: unknown): TypingOptions {
     tBars: timing(opts.tBars),
     enabled: opts.enabled === true,
     animate: opts.animate !== false,
+    ornateCapitals: capitalModes.find((m) => m === opts.ornateCapitals) ?? defaults.ornateCapitals,
     hand: hands.find((h) => h === opts.hand) ?? defaults.hand,
     speed:
       typeof opts.speed === 'number' && opts.speed >= 0.25 && opts.speed <= 4
@@ -52,6 +59,7 @@ export function typingOptions(input: unknown): TypingOptions {
         : 1,
     left: opts.left === true,
     pen: opts.pen === true,
+    links: opts.links === true,
   };
 }
 
@@ -60,6 +68,7 @@ interface Engine {
   input(): number;
   preset(id: number): number;
   set_writer(...args: number[]): number;
+  capital_after(context: number, scalar: number): number;
   layout(...args: number[]): number;
   points(): number;
   set_marks(bits: number): number;
@@ -78,9 +87,13 @@ interface Path {
   stretch: number;
   right: number;
 }
+function horizontalScale(path: Path) {
+  return 0.77 / path.stretch;
+}
 function layout(
   engine: Engine,
   word: string,
+  context: number,
   opts: TypingOptions,
 ): Path | null {
   const source = word.normalize('NFC');
@@ -99,7 +112,7 @@ function layout(
     0,
   );
   engine.set_marks(schedule);
-  const count = engine.layout(buffer.length, id, ...preset, 0.84, 0, 0, 7);
+  const count = engine.layout(buffer.length, id, ...preset, 0.84, 0, 0, 7, capitalModes.indexOf(opts.ornateCapitals), context);
   if (!count) return null;
   const address = engine.points();
   const points = new Float64Array(
@@ -119,6 +132,14 @@ function layout(
   return { points, marks, stretch, right };
 }
 
+// An editor may reserve the exact advance of each painted word using its own
+// layout API. Return true when the text nodes or their positions have changed.
+export interface WordMetric {
+  range: Range;
+  tracking: number;
+}
+export type AlignWords = (metrics: WordMetric[]) => boolean;
+
 export interface TypingLayer {
   configure(options: TypingOptions): void;
   refresh(typed?: boolean): void;
@@ -127,7 +148,16 @@ export interface TypingLayer {
 
 const key = 'inkcommons-cursive';
 const excluded =
-  'a,code,pre,button,svg,math,.math,.diagram,.code-cell,[data-raw],[contenteditable=false],.ardoisix-syntax,.cm-inline-code,.cm-math,.cm-url,.cm-link,.cm-hmd-internal-link,.cm-formatting,.cm-comment,.cm-hashtag,.cm-tag';
+  'code,pre,button,svg,math,.math,.diagram,.code-cell,[data-raw],[contenteditable=false],.ardoisix-syntax,.cm-inline-code,.cm-math,.cm-url,.cm-formatting,.cm-comment,.cm-hashtag,.cm-tag';
+const links = 'a,.cm-link,.cm-hmd-internal-link';
+function skip(element: Element, options: TypingOptions) {
+  if (element.closest(excluded)) return true;
+  const link = element.closest(links);
+  // Only a rendered label is a candidate. Keep the target and delimiters
+  // native while the user is editing Markdown. Never replace the link.
+  return !!link && (!options.links || !element.closest('a[href],.cm-underline'));
+}
+
 interface Word {
   range: Range;
   rect: DOMRect;
@@ -198,6 +228,7 @@ export function mountCursiveTyping(
   selector: string,
   initial: TypingOptions,
   onError?: (error: unknown) => void,
+  alignWords?: AlignWords,
 ): TypingLayer {
   const doc = root.ownerDocument,
     win = doc.defaultView!;
@@ -205,6 +236,7 @@ export function mountCursiveTyping(
   const overlay = doc.createElement('div');
   overlay.className = 'inkcommons-typing-layer';
   overlay.setAttribute('aria-hidden', 'true');
+  overlay.inert = true;
   const media = win.matchMedia('(prefers-reduced-motion: reduce)');
   const contrast = win.matchMedia('(forced-colors: active)');
   const registry = win.CSS?.highlights;
@@ -255,7 +287,7 @@ export function mountCursiveTyping(
     const node = range.startContainer;
     const element =
       node.nodeType === 1 ? (node as Element) : node.parentElement;
-    if (!element || element.closest(excluded)) {
+    if (!element || skip(element, opts)) {
       pen.hidden = true;
       return;
     }
@@ -292,11 +324,16 @@ export function mountCursiveTyping(
     overlay.replaceChildren();
   }
 
-  function measure(line: HTMLElement, animate: boolean): Word[] {
+  function measure(
+    line: HTMLElement,
+    animate: boolean,
+    metrics?: WordMetric[],
+    zoom = 1,
+  ): Word[] {
     const words: Word[] = [];
     const previous = oldText.get(line) ?? '';
     const value = line.textContent ?? '';
-    oldText.set(line, value);
+    if (!metrics) oldText.set(line, value);
     if (
       value.length > 4096 ||
       !value.trim() ||
@@ -328,17 +365,21 @@ export function mountCursiveTyping(
       if (end - start > 16) end = start;
     }
     const prior = delayed.get(line);
-    delayed.delete(line);
+    if (!metrics) delayed.delete(line);
     const walker = doc.createTreeWalker(line, win.NodeFilter.SHOW_TEXT);
+    // A word can occur twice with different initials. Advance through the
+    // intervening text once, including words painted by the native editor.
+    let context = 0, scanned = 0;
     let offset = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const part = node.nodeValue ?? '',
         base = offset;
       offset += part.length;
       const parent = node.parentElement;
-      if (!parent || parent.closest(excluded)) continue;
+      if (!parent || skip(parent, opts)) continue;
       const style = win.getComputedStyle(parent);
       const size = parseFloat(style.fontSize);
+      if (!(size > 0)) continue;
       for (const match of part.matchAll(
         /[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*/gu,
       )) {
@@ -348,7 +389,9 @@ export function mountCursiveTyping(
         range.setStart(node, pos);
         range.setEnd(node, pos + word.length);
         const boxes = range.getClientRects();
-        if (boxes.length !== 1) continue;
+        // Preserve the same advance if a narrow viewport wraps the word.
+        // Otherwise removing its spacing can toggle wrapping on every resize.
+        if (!boxes.length || (!metrics && boxes.length !== 1)) continue;
         const rect = boxes[0];
         if (
           !rect.width ||
@@ -358,12 +401,28 @@ export function mountCursiveTyping(
           rect.left > win.innerWidth
         )
           continue;
-        if (!cache.has(word)) {
+        for (const ch of value.slice(scanned, base + pos))
+          context = engine!.capital_after(context, ch.codePointAt(0)!);
+        scanned = base + pos;
+        const key = context + word;
+        if (!cache.has(key)) {
           if (cache.size >= 256) cache.delete(cache.keys().next().value!);
-          cache.set(word, layout(engine!, word, opts));
+          cache.set(key, layout(engine!, word, context, opts));
         }
-        const path = cache.get(word);
+        const path = cache.get(key);
         if (!path) continue;
+        if (metrics) {
+          // A native word already includes the current tracking. Adjust only
+          // the reserved width, keeping both pen scales independent of text length.
+          const current = parseFloat(style.letterSpacing) || 0;
+          const width = Array.from(boxes).reduce((sum, box) => sum + box.width, 0) / zoom;
+          const target = size * (horizontalScale(path) * path.right + 0.045);
+          const count = word.normalize('NFC').length;
+          const delta = target - width;
+          const tracking = Math.abs(delta) < 0.25 ? current : current + delta / count;
+          metrics.push({ range, tracking: Math.round(tracking * 1000) / 1000 });
+          continue;
+        }
         const rel = base + pos;
         const normalized = (index: number) =>
           word.slice(0, Math.max(0, index - rel)).normalize('NFC').length;
@@ -402,7 +461,7 @@ export function mountCursiveTyping(
     const zoom = origin.width || 1;
     // Anchor the nib to the native word start. Only the backing surface
     // grows as we type. Neither axis depends on the current word bounds.
-    const sx = (size * 0.77) / path.stretch,
+    const sx = size * horizontalScale(path),
       sy = size * 0.79,
       pad = size * 0.32;
     canvas.width = Math.ceil(
@@ -477,6 +536,20 @@ export function mountCursiveTyping(
       if (composing || contrast.matches || !root.isConnected) {
         clear();
         return;
+      }
+      if (alignWords) {
+        const metrics: WordMetric[] = [];
+        const zoom = overlay.getBoundingClientRect().width || 1;
+        for (const line of root.querySelectorAll<HTMLElement>(selector)) {
+          const box = line.getBoundingClientRect();
+          if (box.bottom >= 0 && box.top <= win.innerHeight && box.height)
+            measure(line, false, metrics, zoom);
+        }
+        if (alignWords(metrics)) {
+          // The host just replaced the measured DOM. Paint the fresh ranges
+          // in this same frame and do not interrupt the animation next frame.
+          changes.takeRecords();
+        }
       }
       const lines = root.querySelectorAll<HTMLElement>(selector);
       const words: Word[] = [];

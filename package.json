@@ -1,0 +1,38 @@
+{
+  "name": "@inkcommons/plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./styles.css"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "styles.css",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "dependencies": {
+    "@inkcommons/core": "github:InkCommons/inkcommons-core#7ae8b8e925b283b3b0e4b9a33fcff8e1a95e42f4"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "jsdom": "26.1.0",
+    "playwright": "1.63.0",
+    "typescript": "6.0.3",
+    "vite": "7.3.8",
+    "vitest": "5.1.0"
+  }
+}

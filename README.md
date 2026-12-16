@@ -1,0 +1,46 @@
+# InkCommons Plugin
+
+Experimental browser/WebView plugin for handwritten sketches. It owns the drawing commands, preview and ink replay; the host supplies the note editor, vault, permissions, transaction boundaries and user-facing result reporting. The plugin uses the existing `@inkcommons/core/editor` entry; it does not contain a second drawing editor or register a schematic command.
+
+## Build and use
+
+Install with `npm ci`; run `npm test` and `npm run build`. For the browser integration smoke test, install Chromium with `npx playwright install chromium` and run `npm run test:browser`. The package exports ESM JavaScript and TypeScript declarations from `dist/`. Install a pinned Git commit in each host and bundle it with its pinned `@inkcommons/core` dependency. The host must load `@inkcommons/plugin/styles.css`, `@inkcommons/core/editor/styles.css` and `@inkcommons/core/editor/timeline.css` in a suitably isolated or scoped editor surface. The drawing editor requires DOM APIs. There is no implicit file or network access.
+
+```ts
+import { createInkCommonsPlugin, type InkHost, type InkContext } from '@inkcommons/plugin';
+
+const plugin = createInkCommonsPlugin(host); // host implements InkHost
+const result = await plugin.create(context, { signal });
+// The caller presents the complete result, including unlinked/unknown outcomes.
+```
+
+The host supplies `editorContainer(context)` and an `InkContext` containing stable `vaultId` and `noteId` strings and opaque `epoch`, `noteRevision` and `selectionToken` values. The plugin passes these tokens back unchanged and never converts positions or serializes them. A host may use a ProseMirror selection token or its own UTF-16 source-editor representation. `noteRevision` must include unsaved buffer changes. `validateContext` checks without consuming the selection token.
+
+`create` defaults to `storage: 'attachment'`. `createAttachmentConditionally` writes the full InkML or SVG, and `insertReferenceConditionally` must atomically revalidate the context and consume the selection token while inserting an undoable reference. `attachment.path` is a raw vault-relative path, not an encoded URL; the host chooses encoding, relative-link syntax and label. Undoing the note transaction does not delete the attachment. Hosts that cannot store attachments may explicitly request `create(context, { storage: 'inline' })` and provide `insertInlineInkConditionally`, which inserts full InkML in one undoable note transaction. This first version supports **creation only** for inline ink: inline editing, preview and removal require a future occurrence contract. If a composite SVG is produced in inline mode, `unsupported` includes the SVG `draft` for an explicit host choice; it is not silently converted or discarded.
+
+Host mutation results distinguish:
+
+- `created` / `inserted` / `saved` / `removed` / `trashed`: the operation was acknowledged.
+- `cancelled`, `conflict` or `failed`: the host can prove that the requested mutation did not commit.
+- `unknown`: the mutation may have committed; exceptions after dispatch are treated this way. Do not retry automatically. Include a known path or attachment when available.
+- `unlinked`: an attachment was created but the host proved the note reference was not inserted. Keep the file and show its path; never silently delete it.
+
+If cancellation or disposal occurs after an attachment write was acknowledged, the result is `unlinked`, not a claim that nothing was written. If insertion was dispatched and its result is unknown, the result is `unknown` with the known attachment, because the reference might exist. Acknowledged success remains success even if cancellation arrives later.
+
+## Optional capabilities
+
+`edit(context, occurrenceToken, options)` reads and edits only through the host's revision-checked replacement. `emptied` is informational and never deletes anything. A format-changing replacement must preserve the original and report any unlinked copy or indeterminate outcome.
+
+`remove(context, occurrenceToken, { deleteAttachment, signal })` can remove a reference only, or request confirmation and then use the host's separate `trashAttachmentConditionally` capability. When conditional trash is unavailable, the delete-file request returns `unsupported` before removing the reference. If unlinking succeeds but trash fails, the result reports that the attachment was kept; an indeterminate trash outcome is `unknown`. A conditional trash implementation must protect the vault identity, epoch, file identity and revision at the actual deletion point.
+
+`flatten(context, occurrenceToken, { mode: 'copy' | 'overwrite', signal })` delegates explicit timing removal to the shared editor. Overwrite requires host confirmation and a revision-checked replacement. Copy requires `insertCopyReferenceConditionally`; a created but unlinked copy is reported and kept. Ordinary saves do not flatten timing.
+
+`mountPreview(container, context, occurrenceToken, options)` returns `{ ready, dispose }`. It reads through the host, displays ink with pressure-aware replay and offers commands only when the corresponding host capabilities exist. The host's mandatory `reportResult` receives outcomes of preview actions, including late `unlinked` or `unknown` results after the preview has closed. Disposing the preview or aborting its signal revokes its work; `plugin.dispose()` revokes all previews and operations. Timing labels distinguish recorded, stroke-local and approximate replay. Composite SVG drawings use a safe static fallback; composite replay is not implemented.
+
+The shared low-level InkML codec normalizes some inputs and is not a lossless editor for arbitrary files. The editor rejects unsupported structures rather than promising a generic round-trip. SVG inspection rejects active content and external resources before loading; unknown or unsupported content must not be silently overwritten. No compatibility migration or deletion of older files is performed.
+
+## Scope and license
+
+The package targets browser DOM and WebView hosts. Its tests use synthetic input; they do not establish native Rust support, complete mobile interoperability or behavior on every physical stylus. InkCommons Core and this package are MIT licensed; the core's third-party notices are in its `THIRD-PARTY-LICENSES` directory.
+
+For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md). It is not implemented by this plugin release.

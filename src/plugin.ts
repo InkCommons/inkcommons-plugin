@@ -1,0 +1,206 @@
+import { emptyDrawing, toInkml, drawingFormat, editDrawing, editDrawingResult, flattenInkTiming } from '@inkcommons/core/editor';
+import type { Attachment, CallOptions, CreateResult, DefiniteFailure, EditResult, FlattenResult, InkContext, InkFormat, InkHost, ReferenceWrite, RemoveResult } from './host';
+import { requireSafeSvg } from './safe-svg';
+import { mountPreview, type PreviewHandle, type PreviewOptions } from './preview';
+
+type DrawingEditResult = Awaited<ReturnType<typeof editDrawingResult>>;
+type HostDrawOptions = NonNullable<Parameters<typeof editDrawingResult>[2]>;
+
+export interface EditorAdapter {
+  edit(container: HTMLElement, source: string, options: HostDrawOptions): Promise<DrawingEditResult>;
+  create?(container: HTMLElement, source: string, options: HostDrawOptions): Promise<DrawingEditResult>;
+}
+export interface PluginOptions {
+  /** Optional editor injection for host integration tests; production defaults to InkCommons Editor. */
+  editor?: EditorAdapter;
+  gridVisible?: boolean;
+  gridSpacing?: number;
+}
+export interface OperationOptions { signal?: AbortSignal }
+export interface CreateOptions extends OperationOptions { storage?: 'attachment' | 'inline' }
+export interface InkCommonsPlugin {
+  create(context: InkContext, options?: CreateOptions): Promise<CreateResult>;
+  edit(context: InkContext, occurrenceToken: unknown, options?: OperationOptions): Promise<EditResult>;
+  remove(context: InkContext, occurrenceToken: unknown, options: OperationOptions & { deleteAttachment: boolean }): Promise<RemoveResult>;
+  flatten(context: InkContext, occurrenceToken: unknown, options: OperationOptions & { mode: 'copy' | 'overwrite' }): Promise<FlattenResult>;
+  mountPreview(container: HTMLElement, context: InkContext, occurrenceToken: unknown, options?: PreviewOptions): PreviewHandle;
+  dispose(): void;
+}
+const textError = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const cancelled = (): DefiniteFailure => ({ status: 'cancelled' });
+const failed = (error: unknown): DefiniteFailure => ({ status: 'failed', message: textError(error) });
+function safeSource(source: string): void {
+  if (source.length > 4_000_000 || /<!DOCTYPE/i.test(source)) throw new Error('Unsupported or oversized drawing.');
+  if (drawingFormat(source) === 'svg') requireSafeSvg(source);
+}
+
+/** A plugin instance owns its operations; it never owns the host's vault or note editor. */
+export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {}): InkCommonsPlugin {
+  let disposed = false;
+  const pending = new Set<AbortController>();
+  const previews = new Set<PreviewHandle>();
+  const editor: EditorAdapter = options.editor ?? {
+    edit: editDrawingResult,
+    async create(container, source, editorOptions) {
+      // The result API opens the ordinal timeline for empty InkML. Creation needs
+      // the drawing UI; keep the result API for editing protected existing ink.
+      const text = await editDrawing(container, source, editorOptions);
+      if (text === null) return { status: 'cancelled' };
+      return text === source ? { status: 'unchanged' } : { status: 'saved', text };
+    },
+  };
+  const acquire = (external?: AbortSignal) => {
+    const controller = new AbortController(); pending.add(controller);
+    const abort = () => controller.abort();
+    if (disposed || external?.aborted) abort(); else external?.addEventListener('abort', abort, { once: true });
+    return { signal: controller.signal, done: () => { pending.delete(controller); external?.removeEventListener('abort', abort); } };
+  };
+  const editorOptions = (signal: AbortSignal): HostDrawOptions => ({ tool: 'free', sketch: true, full: true, ink: 'full', expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing });
+  const validate = async (context: InkContext, call: CallOptions): Promise<DefiniteFailure | null> => {
+    if (call.signal.aborted) return cancelled();
+    try { const result = await host.validateContext(context, call); return result.status === 'valid' ? (call.signal.aborted ? cancelled() : null) : result; }
+    catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+  };
+  const insertCreated = async (context: InkContext, attachment: Attachment, call: CallOptions, insert: () => Promise<ReferenceWrite>): Promise<CreateResult> => {
+    if (call.signal.aborted) return { status: 'unlinked', attachment, reason: 'cancelled' };
+    try {
+      const result = await insert();
+      if (result.status === 'inserted') return { status: 'created', attachment, occurrenceToken: result.occurrenceToken };
+      if (result.status === 'unknown') return { status: 'unknown', operation: 'insert', attachment, path: result.path, message: result.message };
+      return { status: 'unlinked', attachment, reason: result.status };
+    } catch (error) { return { status: 'unknown', operation: 'insert', attachment, message: textError(error) }; }
+  };
+  const createFile = async (context: InkContext, content: string, format: InkFormat, call: CallOptions, insert: (attachment: Attachment) => Promise<ReferenceWrite>): Promise<CreateResult> => {
+    if (call.signal.aborted) return cancelled();
+    try {
+      const created = await host.createAttachmentConditionally!(context, { content, format }, call);
+      if (created.status === 'unknown') return { status: 'unknown', operation: 'create', attachment: created.attachment, path: created.path, message: created.message };
+      if (created.status !== 'created') return created;
+      return insertCreated(context, created.attachment, call, () => insert(created.attachment));
+    } catch (error) { return { status: 'unknown', operation: 'create', message: textError(error) }; }
+  };
+  const read = async (context: InkContext, occurrence: unknown, call: CallOptions) => {
+    if (!host.readAttachment) return { status: 'unsupported' } as const;
+    try { return await host.readAttachment(context, occurrence, call); }
+    catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+  };
+  const replace = async (context: InkContext, occurrenceToken: unknown, attachment: Attachment, content: string, format: InkFormat, call: CallOptions): Promise<EditResult> => {
+    if (!host.replaceAttachmentConditionally) return { status: 'unsupported' };
+    if (call.signal.aborted) return cancelled();
+    try {
+      const result = await host.replaceAttachmentConditionally(context, { occurrenceToken, attachment, content, format }, call);
+      return result.status === 'unknown' ? { status: 'unknown', operation: 'replace', attachment: result.attachment ?? attachment, path: result.path, message: result.message } : result;
+    } catch (error) { return { status: 'unknown', operation: 'replace', attachment, message: textError(error) }; }
+  };
+  const create: InkCommonsPlugin['create'] = async (context, op = {}) => {
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      if (call.signal.aborted) return cancelled();
+      const storage = op.storage ?? 'attachment';
+      if (storage !== 'attachment' && storage !== 'inline') return { status: 'unsupported' };
+      if (storage === 'inline' ? !host.insertInlineInkConditionally : (!host.createAttachmentConditionally || !host.insertReferenceConditionally)) return { status: 'unsupported' };
+      const invalid = await validate(context, call); if (invalid) return invalid;
+      let result: DrawingEditResult;
+      try { result = await (editor.create ?? editor.edit)(host.editorContainer(context), toInkml(emptyDrawing(1200, 800)), editorOptions(call.signal)); }
+      catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+      if (call.signal.aborted || result.status === 'cancelled') return cancelled();
+      if (result.status === 'emptied') return { status: 'emptied' };
+      const content = result.status === 'unchanged' ? toInkml(emptyDrawing(1200, 800)) : result.text;
+      const format = drawingFormat(content); if (!format) return failed('Unsupported drawing format.');
+      try { safeSource(content); } catch (error) { return failed(error); }
+      if (storage === 'inline' && format !== 'inkml') return { status: 'unsupported', format, draft: content };
+      const stale = await validate(context, call); if (stale) return stale;
+      if (storage === 'inline') {
+        if (call.signal.aborted) return cancelled();
+        try {
+          const inserted = await host.insertInlineInkConditionally!(context, { content, selectionToken: context.selectionToken }, call);
+          if (inserted.status === 'inserted') return { status: 'created-inline', occurrenceToken: inserted.occurrenceToken };
+          if (inserted.status === 'unknown') return { status: 'unknown', operation: 'insert-inline', path: inserted.path, message: inserted.message };
+          return inserted;
+        } catch (error) { return { status: 'unknown', operation: 'insert-inline', message: textError(error) }; }
+      }
+      return await createFile(context, content, format, call, attachment => host.insertReferenceConditionally!(context, { attachment, selectionToken: context.selectionToken }, call));
+    } finally { lease.done(); }
+  };
+  const edit: InkCommonsPlugin['edit'] = async (context, occurrence, op = {}) => {
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      const invalid = await validate(context, call); if (invalid) return invalid;
+      const input = await read(context, occurrence, call); if (input.status !== 'read') return input;
+      if (call.signal.aborted) return cancelled();
+      let result: DrawingEditResult;
+      try { safeSource(input.content); result = await editor.edit(host.editorContainer(context), input.content, editorOptions(call.signal)); }
+      catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+      if (call.signal.aborted || result.status === 'cancelled') return cancelled();
+      if (result.status !== 'saved') return result;
+      const format = drawingFormat(result.text); if (!format) return { status: 'unsupported' };
+      try { safeSource(result.text); } catch (error) { return failed(error); }
+      return await replace(context, occurrence, input.attachment, result.text, format, call);
+    } finally { lease.done(); }
+  };
+  const remove: InkCommonsPlugin['remove'] = async (context, occurrence, op) => {
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      const invalid = await validate(context, call); if (invalid) return invalid;
+      if (!host.removeReferenceConditionally || !host.readAttachment) return { status: 'unsupported' };
+      const input = await read(context, occurrence, call); if (input.status !== 'read') return input;
+      if (op.deleteAttachment) {
+        if (!host.confirm || !host.trashAttachmentConditionally) return { status: 'unsupported' };
+        let agreed: boolean; try { agreed = await host.confirm(context, { kind: 'delete-attachment', attachment: input.attachment }, call); } catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+        if (!agreed || call.signal.aborted) return cancelled();
+      }
+      if (call.signal.aborted) return cancelled();
+      try {
+        const result = await host.removeReferenceConditionally(context, { occurrenceToken: occurrence, attachment: input.attachment }, call);
+        if (result.status === 'unknown') return { status: 'unknown', operation: 'remove', attachment: input.attachment, path: result.path, message: result.message };
+        if (result.status !== 'removed') return result;
+      } catch (error) { return { status: 'unknown', operation: 'remove', attachment: input.attachment, message: textError(error) }; }
+      if (!op.deleteAttachment) return { status: 'removed', attachment: 'kept' };
+      if (call.signal.aborted) return { status: 'removed', attachment: 'kept', reason: 'cancelled' };
+      try {
+        const result = await host.trashAttachmentConditionally!(context, input.attachment, call);
+        if (result.status === 'trashed') return { status: 'removed', attachment: 'trashed' };
+        if (result.status === 'unknown') return { status: 'unknown', operation: 'trash', attachment: input.attachment, path: result.path, message: result.message };
+        return { status: 'removed', attachment: 'kept', reason: result.status };
+      } catch (error) { return { status: 'unknown', operation: 'trash', attachment: input.attachment, message: textError(error) }; }
+    } finally { lease.done(); }
+  };
+  const flatten: InkCommonsPlugin['flatten'] = async (context, occurrence, op) => {
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      if (op.mode !== 'copy' && op.mode !== 'overwrite') return { status: 'unsupported' };
+      const invalid = await validate(context, call); if (invalid) return invalid;
+      const input = await read(context, occurrence, call); if (input.status !== 'read') return input;
+      let flattened: string | null;
+      try { safeSource(input.content); flattened = await flattenInkTiming(input.content); } catch (error) { return failed(error); }
+      if (call.signal.aborted) return cancelled();
+      if (flattened === null) return { status: 'unsupported' };
+      if (flattened === input.content) return { status: 'unchanged' };
+      if (op.mode === 'overwrite') {
+        if (!host.confirm || !host.replaceAttachmentConditionally) return { status: 'unsupported' };
+        let agreed: boolean; try { agreed = await host.confirm(context, { kind: 'flatten-overwrite', attachment: input.attachment }, call); } catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+        if (!agreed || call.signal.aborted) return cancelled();
+        return await replace(context, occurrence, input.attachment, flattened, input.attachment.format, call);
+      }
+      if (!host.insertCopyReferenceConditionally || !host.createAttachmentConditionally) return { status: 'unsupported' };
+      const stale = await validate(context, call); if (stale) return stale;
+      return await createFile(context, flattened, input.attachment.format, call, attachment => host.insertCopyReferenceConditionally!(context, { occurrenceToken: occurrence, attachment }, call));
+    } finally { lease.done(); }
+  };
+  const api: InkCommonsPlugin = {
+    create, edit, remove, flatten,
+    mountPreview(container, context, occurrence, op = {}) {
+      if (disposed) return { ready: Promise.resolve({ status: 'cancelled' }), dispose() {} };
+      const handle = mountPreview(host, container, context, occurrence, { ...op, onResult: result => {
+        try { host.reportResult(result); } finally { op.onResult?.(result); }
+      }, edit: signal => edit(context, occurrence, { signal }), remove: (deleteAttachment, signal) => remove(context, occurrence, { signal, deleteAttachment }) });
+      previews.add(handle);
+      const dispose = handle.dispose.bind(handle);
+      handle.dispose = () => { previews.delete(handle); op.signal?.removeEventListener('abort', handle.dispose); dispose(); };
+      if (op.signal?.aborted) handle.dispose(); else op.signal?.addEventListener('abort', handle.dispose, { once: true });
+      return handle;
+    },
+    dispose() { if (disposed) return; disposed = true; for (const controller of pending) controller.abort(); for (const preview of [...previews]) preview.dispose(); },
+  };
+  return api;
+}

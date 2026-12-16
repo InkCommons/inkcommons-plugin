@@ -135,8 +135,9 @@ function layout(engine, word, context, opts) {
     address,
     count * 6
   ).slice();
-  let right = 0;
+  let left = 0, right = 0;
   for (let i = 0; i < points.length; i += 6) {
+    left = Math.min(left, points[i]);
     right = Math.max(right, points[i]);
   }
   const marks = new Uint8Array(
@@ -144,7 +145,7 @@ function layout(engine, word, context, opts) {
     engine.mark_timings(),
     count
   ).slice();
-  return { points, marks, stretch, right };
+  return { points, marks, stretch, left, right };
 }
 var livePreviewSelector = [":scope > .cm-line", tableCell, callout].join(",");
 var key = "inkcommons-cursive";
@@ -369,6 +370,10 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
           size,
           height: inkHeight(style),
           fit: !!widget || type === "headings" && !alignWords,
+          cell: widget === "tables" ? {
+            before: /\s/.test(value[rel - 1] ?? ""),
+            after: /\s/.test(value[rel + word.length] ?? "")
+          } : void 0,
           path,
           from: normalized(start),
           to: normalized(end)
@@ -384,10 +389,21 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
     if (!ctx) return null;
     const ratio = Math.min(3, Math.max(1, win.devicePixelRatio));
     const zoom = origin.width || 1;
-    const sx = word.fit && path.right > 0 ? rect.width / zoom / path.right : size * horizontalScale(path);
+    const advance = rect.width / zoom;
+    let sx;
+    let offset = 0;
+    if (word.cell && path.right > path.left) {
+      const inset = Math.min(size * 0.11, advance * 0.15);
+      const before = word.cell.before ? inset : 0;
+      const after = word.cell.after ? inset : 0;
+      sx = (advance - before - after) / (path.right - path.left);
+      offset = before - path.left * sx;
+    } else {
+      sx = word.fit && path.right > 0 ? advance / path.right : size * horizontalScale(path);
+    }
     const sy = word.height * 0.79, pad = size * 0.32;
     canvas.width = Math.ceil(
-      (Math.max(rect.width / zoom, path.right * sx) + pad * 2) * ratio
+      (Math.max(advance, path.right * sx) + pad * 2) * ratio
     );
     canvas.height = Math.ceil(2.64 * size * ratio);
     const width = canvas.width / ratio, height = canvas.height / ratio;
@@ -413,7 +429,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
           1,
           (elapsed - movingPoint[0]) / (movingPoint[1] - movingPoint[0])
         ) : 1;
-        const x = pad + p[j - 6] * sx, y = baseline + p[j - 5] * sy;
+        const x = pad + offset + p[j - 6] * sx, y = baseline + p[j - 5] * sy;
         ctx.lineWidth = Math.max(
           0.85 / ratio,
           sy * (0.012 + 0.078 * (p[j + 2] + p[j - 4]) / 2)

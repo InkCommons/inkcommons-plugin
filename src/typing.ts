@@ -112,6 +112,7 @@ interface Path {
   points: Float64Array;
   marks: Uint8Array;
   stretch: number;
+  left: number;
   right: number;
 }
 function horizontalScale(path: Path) {
@@ -147,8 +148,9 @@ function layout(
     address,
     count * 6,
   ).slice();
-  let right = 0;
+  let left = 0, right = 0;
   for (let i = 0; i < points.length; i += 6) {
+    left = Math.min(left, points[i]);
     right = Math.max(right, points[i]);
   }
   const marks = new Uint8Array(
@@ -156,7 +158,7 @@ function layout(
     engine.mark_timings(),
     count,
   ).slice();
-  return { points, marks, stretch, right };
+  return { points, marks, stretch, left, right };
 }
 
 // An editor may reserve the exact advance of each painted word using its own
@@ -218,6 +220,7 @@ interface Word {
   size: number;
   height: number;
   fit: boolean;
+  cell?: { before: boolean; after: boolean };
   path: Path;
   carried?: Set<number>;
   trailing: boolean;
@@ -502,6 +505,10 @@ export function mountCursiveTyping(
           size,
           height: inkHeight(style),
           fit: !!widget || (type === 'headings' && !alignWords),
+          cell: widget === 'tables' ? {
+            before: /\s/.test(value[rel - 1] ?? ''),
+            after: /\s/.test(value[rel + word.length] ?? ''),
+          } : undefined,
           path,
           from: normalized(start),
           to: normalized(end),
@@ -521,13 +528,24 @@ export function mountCursiveTyping(
     const zoom = origin.width || 1;
     // Fit rendered words to their native advances. In the editable text
     // keep the pen scale stable as letters are added to the same word.
-    const sx = word.fit && path.right > 0
-      ? rect.width / zoom / path.right
-      : size * horizontalScale(path);
+    const advance = rect.width / zoom;
+    let sx: number;
+    let offset = 0;
+    if (word.cell && path.right > path.left) {
+      // A cell cannot reserve extra tracking. Keep the entry stroke and
+      // round nib inside the word box, leaving space only at word breaks.
+      const inset = Math.min(size * 0.11, advance * 0.15);
+      const before = word.cell.before ? inset : 0;
+      const after = word.cell.after ? inset : 0;
+      sx = (advance - before - after) / (path.right - path.left);
+      offset = before - path.left * sx;
+    } else {
+      sx = word.fit && path.right > 0 ? advance / path.right : size * horizontalScale(path);
+    }
     const sy = word.height * 0.79,
       pad = size * 0.32;
     canvas.width = Math.ceil(
-      (Math.max(rect.width / zoom, path.right * sx) + pad * 2) * ratio,
+      (Math.max(advance, path.right * sx) + pad * 2) * ratio,
     );
     canvas.height = Math.ceil(2.64 * size * ratio);
     const width = canvas.width / ratio,
@@ -557,7 +575,7 @@ export function mountCursiveTyping(
               (elapsed - movingPoint[0]) / (movingPoint[1] - movingPoint[0]),
             )
           : 1;
-        const x = pad + p[j - 6] * sx,
+        const x = pad + offset + p[j - 6] * sx,
           y = baseline + p[j - 5] * sy;
         ctx.lineWidth = Math.max(
           0.85 / ratio,

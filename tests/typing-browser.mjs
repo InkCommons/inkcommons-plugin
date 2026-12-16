@@ -249,6 +249,50 @@ try {
     return lines.size;
   });
   assert.ok(rows > 1);
+  // Native spaces survive even if the nib paints over them. Compare the
+  // actual pixel extents of neighbouring canvases in viewport coordinates.
+  for (const hand of await page.evaluate(() => ink.hands)) {
+    const gaps = await page.evaluate(async hand => {
+      view.configure({ ...options, hand });
+      await new Promise(requestAnimationFrame);
+      const canvases = document.querySelectorAll('.inkcommons-typing-layer canvas');
+      const gaps = [];
+      let previous;
+      Array.from(CSS.highlights.get('inkcommons-cursive')).forEach((range, index) => {
+        const cell = range.startContainer.parentElement.closest('td');
+        if (!cell) return;
+        const canvas = canvases[index];
+        const { width, height } = canvas;
+        const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+        let first = width, last = -1;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] <= 10) continue;
+          const x = Math.floor(i / 4) % width;
+          first = Math.min(first, x);
+          last = Math.max(last, x);
+        }
+        if (last < first) throw Error('Empty canvas for ' + range);
+        const box = canvas.getBoundingClientRect();
+        const scale = box.width / width;
+        const top = range.getBoundingClientRect().top;
+        const text = range.toString();
+        if (cell === previous?.cell && top === previous.top && /^\p{L}/u.test(text)) {
+          const left = box.left + first * scale;
+          gaps.push({ pair: previous.text + ' ' + text, pixels: left - previous.right });
+        }
+        previous = { cell, top, text, right: box.left + (last + 1) * scale };
+      });
+      return gaps;
+    }, hand);
+    for (const pair of ['dans les', 'les eaux', 'sur les', 'les montagnes'])
+      assert.ok(gaps.some(gap => gap.pair === pair), hand + ' missing ' + pair);
+    for (const { pair, pixels } of gaps)
+      assert.ok(pixels >= 5, hand + ' ' + pair + ' gap ' + pixels + 'px');
+  }
+  await page.evaluate(async () => {
+    view.configure(options);
+    await new Promise(requestAnimationFrame);
+  });
   if (process.env.CURSIVE_SCREENSHOTS)
     await page.screenshot({ path: '/tmp/cursive-elements-on.png' });
 

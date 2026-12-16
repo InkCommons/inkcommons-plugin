@@ -37,6 +37,9 @@ try {
   await dialog.getByRole('button', { name: 'Done', exact: true }).click();
   assert.equal((await page.evaluate(() => window.creation)).status, 'created');
   assert.match(await page.evaluate(() => window.inkTest.getContent()), /flowchart LR/);
-  await page.evaluate(() => window.inkTest.plugin.dispose());
+  const svgStatus = await page.evaluate(async () => { const handle = window.inkTest.plugin.mountPreview(document.getElementById('preview'), window.inkTest.context, 'occ'); window.preview = handle; return handle.ready; });
+  assert.equal(svgStatus.status, 'ready');
+  assert.ok(await page.locator('#preview svg rect').count());
+  await page.evaluate(() => { window.preview.dispose(); window.inkTest.plugin.dispose(); });
   console.log('Shared editor, opaque token, host creation, reference insertion and preview: OK');
 } finally { await browser.close(); }

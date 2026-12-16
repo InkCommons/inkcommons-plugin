@@ -8,7 +8,12 @@
       "types": "./dist/types/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./styles.css": "./styles.css"
+    "./styles.css": "./styles.css",
+    "./typing": {
+      "types": "./dist/types/typing.d.ts",
+      "import": "./dist/typing.js"
+    },
+    "./typing.css": "./typing.css"
   },
   "files": [
     "dist",
@@ -16,12 +21,14 @@
     "styles.css",
     "LICENSE",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "typing.css",
+    "vendor/cursive-LICENSE"
   ],
   "scripts": {
     "build": "node build.mjs",
     "test": "vitest run",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs && node tests/typing-browser.mjs"
   },
   "dependencies": {
     "@inkcommons/core": "github:InkCommons/inkcommons-core#f9da9e59cf96672108b5c47c7d57ae1c33491468"

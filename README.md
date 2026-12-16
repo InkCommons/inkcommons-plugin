@@ -44,3 +44,13 @@ The shared low-level InkML codec normalizes some inputs and is not a lossless ed
 The package targets browser DOM and WebView hosts. Its tests use synthetic input; they do not establish native Rust support, complete mobile interoperability or behavior on every physical stylus. InkCommons Core and this package are MIT licensed; the core's third-party notices are in its `THIRD-PARTY-LICENSES` directory.
 
 For the proposed boundary between ink, vector drawings and Mermaid, see [the design note](docs/vector-and-mermaid.md). It is not implemented by this plugin release.
+
+## Cursive typing
+
+Import `mountCursiveTyping` and `typingOptions` from `@inkcommons/plugin/typing` and load `@inkcommons/plugin/typing.css` in the same window. Pass the editable element, a CSS selector for its text blocks and the validated options. For example, a ProseMirror view can use `mountCursiveTyping(view.dom, ':scope > p', typingOptions({enabled: true, pen: true}))`. Use the returned layer's `configure(options)` for setting changes, `refresh(true)` for typed transactions that bypass browser input, and `dispose()` when the editor closes.
+
+This feature is off by default. Choose a hand with `hand` (everyday, connected, anglaise, ronde or manuscript), switch to the left-handed profile with `left`, and optionally show the pen with `pen`. Control new-letter animation with `animate` and a `speed` multiplier from 0.25 to 4. The pen also works in static mode. System reduced motion disables animation.
+
+The editor remains the source of text, selection, history and storage. The layer paints individual visible words with Canvas and hides only their corresponding text ranges via CSS Custom Highlights. Unsupported characters, long or wrapped words, links and code keep native text. The overlay matches the host's word boxes, so caret positions within ligatures are approximate. Forced colors, missing highlight support or an unavailable WebAssembly engine leave native text visible. No note content is sent over the network.
+
+The checked-in WebAssembly binary is the MIT-licensed InkCommons Cursive engine at `dfef0963463eb821caf27686f6040abdbfe20030` built with the website's `cursive/build/rebuild.sh` at `daecdba500d34e67a0295636a0db2a49845923b5`. Verify `vendor/cursive.wasm` against SHA-256 `7ffe05965fe9ea5ed28deda4de66d8c5ebbaae908081c98ba97787a7bc118b8b`. Run `npm run build`, `npm test` and `npm run test:browser` with Playwright Chromium installed.

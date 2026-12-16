@@ -1,0 +1,537 @@
+import bytes from '../vendor/cursive.wasm';
+
+export const hands = [
+  'everyday',
+  'connected',
+  'anglaise',
+  'ronde',
+  'manuscript',
+] as const;
+export type Hand = (typeof hands)[number];
+export interface TypingOptions {
+  enabled: boolean;
+  animate: boolean;
+  hand: Hand;
+  speed: number;
+  left: boolean;
+  pen: boolean;
+}
+export const defaults: Readonly<TypingOptions> = Object.freeze({
+  enabled: false,
+  animate: true,
+  hand: 'connected',
+  speed: 1,
+  left: false,
+  pen: false,
+});
+export function typingOptions(input: unknown): TypingOptions {
+  const opts = (
+    input && typeof input === 'object' ? input : {}
+  ) as Partial<TypingOptions>;
+  return {
+    enabled: opts.enabled === true,
+    animate: opts.animate !== false,
+    hand: hands.find((h) => h === opts.hand) ?? defaults.hand,
+    speed:
+      typeof opts.speed === 'number' && opts.speed >= 0.25 && opts.speed <= 4
+        ? opts.speed
+        : 1,
+    left: opts.left === true,
+    pen: opts.pen === true,
+  };
+}
+
+interface Engine {
+  memory: WebAssembly.Memory;
+  input(): number;
+  preset(id: number): number;
+  set_writer(...args: number[]): number;
+  layout(...args: number[]): number;
+  points(): number;
+}
+let compiled: Promise<Engine> | undefined;
+function loadEngine(): Promise<Engine> {
+  return (compiled ??= WebAssembly.instantiate(bytes).then(
+    ({ instance }) => instance.exports as unknown as Engine,
+  ));
+}
+
+interface Path {
+  points: Float64Array;
+  left: number;
+  width: number;
+}
+function layout(
+  engine: Engine,
+  word: string,
+  opts: TypingOptions,
+): Path | null {
+  const source = word.normalize('NFC');
+  if (source.length > 64) return null;
+  const id = hands.indexOf(opts.hand);
+  const buffer = new TextEncoder().encode(source);
+  const ptr = engine.input();
+  new Uint8Array(engine.memory.buffer, ptr, 512).set(buffer);
+  const pen = engine.preset(id);
+  const preset = new Float64Array(engine.memory.buffer, pen, 6);
+  engine.set_writer(+opts.left, 0, 0, 0, 0);
+  const count = engine.layout(buffer.length, id, ...preset, 0.84, 0, 0, 7);
+  if (!count) return null;
+  const address = engine.points();
+  const points = new Float64Array(
+    engine.memory.buffer,
+    address,
+    count * 6,
+  ).slice();
+  let left = Infinity,
+    right = -Infinity;
+  for (let i = 0; i < points.length; i += 6) {
+    left = Math.min(left, points[i]);
+    right = Math.max(right, points[i]);
+  }
+  return { points, left, width: Math.max(right - left, 0.1) };
+}
+
+export interface TypingLayer {
+  configure(options: TypingOptions): void;
+  refresh(typed?: boolean): void;
+  dispose(): void;
+}
+
+const key = 'inkcommons-cursive';
+const excluded =
+  'a,code,pre,button,svg,math,.math,.diagram,.code-cell,[data-raw],[contenteditable=false],.ardoisix-syntax,.cm-inline-code,.cm-math,.cm-url,.cm-link,.cm-hmd-internal-link,.cm-formatting,.cm-comment,.cm-hashtag,.cm-tag';
+interface Word {
+  range: Range;
+  rect: DOMRect;
+  color: string;
+  size: number;
+  path: Path;
+  from: number;
+  to: number;
+}
+type Paint = (progress: number) => void;
+
+/** The editor owns its DOM and history. Only paint ranges and a sibling layer. */
+export function mountCursiveTyping(
+  root: HTMLElement,
+  selector: string,
+  initial: TypingOptions,
+  onError?: (error: unknown) => void,
+): TypingLayer {
+  const doc = root.ownerDocument,
+    win = doc.defaultView!;
+  const host = root.parentElement!;
+  const overlay = doc.createElement('div');
+  overlay.className = 'inkcommons-typing-layer';
+  overlay.setAttribute('aria-hidden', 'true');
+  const media = win.matchMedia('(prefers-reduced-motion: reduce)');
+  const contrast = win.matchMedia('(forced-colors: active)');
+  const registry = win.CSS?.highlights;
+  let opts = typingOptions(initial),
+    engine: Engine | undefined;
+  let mounted = false,
+    disposed = false,
+    composing = false,
+    typed = false;
+  let frame = 0,
+    motion = 0;
+  const theme = new win.MutationObserver(() => refresh());
+  const cache = new Map<string, Path | null>();
+  let oldText = new WeakMap<Element, string>();
+  let owned: Range[] = [];
+  const resize = new win.ResizeObserver(() => refresh());
+  const changes = new win.MutationObserver(() => refresh());
+
+  const pen = doc.createElement('span');
+  pen.className = 'inkcommons-pen';
+  pen.hidden = true;
+  function placePen(x: number, y: number) {
+    pen.style.left = x - 7 + 'px';
+    pen.style.top = y - 50 + 'px';
+    pen.classList.toggle('is-left', opts.left);
+    pen.hidden = false;
+  }
+  function caret() {
+    const selection = doc.getSelection();
+    if (
+      !opts.pen ||
+      !mounted ||
+      composing ||
+      contrast.matches ||
+      doc.activeElement !== root ||
+      !selection?.isCollapsed ||
+      !selection.rangeCount ||
+      !root.contains(selection.focusNode)
+    ) {
+      pen.hidden = true;
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const node = range.startContainer;
+    const element =
+      node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (!element || element.closest(excluded)) {
+      pen.hidden = true;
+      return;
+    }
+    const block = element.closest('.cm-line,p');
+    if (
+      !block ||
+      !root.contains(block) ||
+      block.matches(
+        '.HyperMD-codeblock,.HyperMD-frontmatter,.HyperMD-header,.HyperMD-table-row',
+      )
+    ) {
+      pen.hidden = true;
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const box = rect.height ? rect : block.getBoundingClientRect();
+    const origin = overlay.getBoundingClientRect(),
+      zoom = origin.width || 1;
+    placePen(
+      (box.left - origin.left) / zoom,
+      (box.top - origin.top + box.height / 2) / zoom +
+        parseFloat(win.getComputedStyle(element).fontSize) * 0.23,
+    );
+  }
+  function clear() {
+    pen.hidden = true;
+    win.cancelAnimationFrame(motion);
+    const highlight = registry?.get(key);
+    if (highlight) {
+      for (const range of owned) highlight.delete(range);
+      if (!highlight.size) registry.delete(key);
+    }
+    owned = [];
+    overlay.replaceChildren();
+  }
+
+  function measure(line: HTMLElement, animate: boolean): Word[] {
+    const words: Word[] = [];
+    const previous = oldText.get(line) ?? '';
+    const value = line.textContent ?? '';
+    oldText.set(line, value);
+    if (
+      value.length > 4096 ||
+      !value.trim() ||
+      line.matches(
+        '.HyperMD-codeblock,.HyperMD-frontmatter,.HyperMD-header,.HyperMD-table-row',
+      ) ||
+      line.querySelector(
+        '.cm-hmd-codeblock,.cm-hmd-frontmatter,.cm-formatting-code-block,.cm-embed-block,.inkcommons-live-widget',
+      )
+    )
+      return words;
+    let start = 0,
+      end = 0;
+    if (
+      animate &&
+      value !== previous &&
+      line.contains(doc.getSelection()?.focusNode ?? null)
+    ) {
+      while (start < previous.length && previous[start] === value[start])
+        start++;
+      let suffix = 0;
+      while (
+        suffix < Math.min(value.length, previous.length) - start &&
+        previous[previous.length - 1 - suffix] ===
+          value[value.length - 1 - suffix]
+      )
+        suffix++;
+      end = value.length - suffix;
+      if (end - start > 16) end = start;
+    }
+    const walker = doc.createTreeWalker(line, win.NodeFilter.SHOW_TEXT);
+    let offset = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const part = node.nodeValue ?? '',
+        base = offset;
+      offset += part.length;
+      const parent = node.parentElement;
+      if (!parent || parent.closest(excluded)) continue;
+      const style = win.getComputedStyle(parent);
+      const size = parseFloat(style.fontSize);
+      for (const match of part.matchAll(
+        /[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*/gu,
+      )) {
+        const word = match[0],
+          pos = match.index;
+        const range = doc.createRange();
+        range.setStart(node, pos);
+        range.setEnd(node, pos + word.length);
+        const boxes = range.getClientRects();
+        if (boxes.length !== 1) continue;
+        const rect = boxes[0];
+        if (
+          !rect.width ||
+          rect.bottom < 0 ||
+          rect.top > win.innerHeight ||
+          rect.right < 0 ||
+          rect.left > win.innerWidth
+        )
+          continue;
+        if (!cache.has(word)) {
+          if (cache.size >= 256) cache.delete(cache.keys().next().value!);
+          cache.set(word, layout(engine!, word, opts));
+        }
+        const path = cache.get(word);
+        if (!path) continue;
+        const rel = base + pos;
+        const normalized = (index: number) =>
+          word.slice(0, Math.max(0, index - rel)).normalize('NFC').length;
+        words.push({
+          range,
+          rect,
+          color: style.color,
+          size,
+          path,
+          from: normalized(start),
+          to: normalized(end),
+        });
+      }
+    }
+    return words;
+  }
+
+  function paint(word: Word, origin: DOMRect): Paint | null {
+    const { rect, path, color, size, from, to } = word;
+    const canvas = doc.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const ratio = Math.min(3, Math.max(1, win.devicePixelRatio));
+    // The host can zoom the page independently of the display pixel ratio.
+    const zoom = origin.width || 1;
+    const height = 2.12 * size,
+      width = rect.width / zoom + 4;
+    canvas.width = Math.ceil(width * ratio);
+    canvas.height = Math.ceil(height * ratio);
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    const tx = (rect.left - origin.left) / zoom - 2;
+    const ty = (rect.top - origin.top + rect.height / 2) / zoom - height / 2;
+    canvas.style.transform = 'translate(' + tx + 'px,' + ty + 'px)';
+    ctx.scale(ratio, ratio);
+    ctx.strokeStyle = color;
+    ctx.lineCap = 'round';
+    const p = path.points,
+      sx = (width - 4) / path.width,
+      sy = size * 0.79;
+    const moving = to > from;
+    let first = Infinity,
+      last = -Infinity;
+    if (moving) {
+      for (let j = 6; j < p.length; j += 6) {
+        if (p[j + 4] && p[j + 5] >= from && p[j + 5] < to) {
+          first = Math.min(first, p[j - 3]);
+          last = p[j + 3];
+        }
+      }
+    }
+    const draw = (progress: number) => {
+      ctx.clearRect(0, 0, width, height);
+      let tipX = NaN,
+        tipY = NaN;
+      const until = first + (last - first) * progress;
+      for (let j = 6; j < p.length; j += 6) {
+        if (!p[j + 4]) continue;
+        const movingPoint = moving && p[j + 5] >= from && p[j + 5] < to;
+        if (movingPoint && p[j - 3] >= until) continue;
+        const t = movingPoint
+          ? Math.min(1, (until - p[j - 3]) / (p[j + 3] - p[j - 3]))
+          : 1;
+        const x = 2 + (p[j - 6] - path.left) * sx,
+          y = size * 1.29 + p[j - 5] * sy;
+        ctx.lineWidth = Math.max(
+          0.85 / ratio,
+          sy * (0.012 + (0.078 * (p[j + 2] + p[j - 4])) / 2),
+        );
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        const xx = x + (p[j] - p[j - 6]) * sx * t;
+        const yy = y + (p[j + 1] - p[j - 5]) * sy * t;
+        ctx.lineTo(xx, yy);
+        if (movingPoint) {
+          tipX = tx + xx;
+          tipY = ty + yy;
+        }
+        ctx.stroke();
+      }
+      if (opts.pen && !pen.hidden && Number.isFinite(tipX)) {
+        const sel = doc.getSelection();
+        if (
+          sel?.focusNode === word.range.startContainer &&
+          sel.focusOffset === word.range.startOffset + to
+        )
+          placePen(tipX, tipY);
+      }
+    };
+    draw(moving ? 0 : 1);
+    overlay.append(canvas);
+    owned.push(word.range);
+    return moving ? draw : null;
+  }
+
+  function redraw() {
+    frame = 0;
+    if (!mounted || !engine) return;
+    const animate = typed && opts.animate && !media.matches;
+    typed = false;
+    try {
+      if (composing || contrast.matches || !root.isConnected) {
+        clear();
+        return;
+      }
+      const lines = root.querySelectorAll<HTMLElement>(selector);
+      const words: Word[] = [];
+      const origin = overlay.getBoundingClientRect();
+      for (const line of lines) {
+        const box = line.getBoundingClientRect();
+        if (box.bottom < 0 || box.top > win.innerHeight || !box.height)
+          continue;
+        words.push(...measure(line, animate));
+      }
+      clear();
+      const moving: Paint[] = [];
+      for (const word of words) {
+        const step = paint(word, origin);
+        if (step) moving.push(step);
+      }
+      const highlight = registry.get(key) ?? new win.Highlight();
+      for (const range of owned) highlight.add(range);
+      if (owned.length) registry.set(key, highlight);
+      if (opts.pen) {
+        overlay.append(pen);
+        caret();
+      }
+      if (moving.length) {
+        const start = win.performance.now();
+        const tick = (now: number) => {
+          const progress = Math.max(
+            0,
+            Math.min(1, ((now - start) * opts.speed) / 260),
+          );
+          for (const step of moving) step(progress);
+          if (progress < 1) motion = win.requestAnimationFrame(tick);
+          else if (opts.pen) caret();
+        };
+        motion = win.requestAnimationFrame(tick);
+      }
+    } catch (error) {
+      detach();
+      onError?.(error);
+    }
+  }
+
+  function refresh(input = false) {
+    if (!mounted) return;
+    typed ||= input;
+    if (!frame) frame = win.requestAnimationFrame(redraw);
+  }
+  const relayout = () => refresh();
+  const input = (event: Event) =>
+    refresh((event as InputEvent).inputType === 'insertText');
+  const compose = () => {
+    composing = true;
+    clear();
+  };
+  const commit = () => {
+    composing = false;
+    refresh(true);
+  };
+  function detach() {
+    mounted = false;
+    win.cancelAnimationFrame(frame);
+    frame = 0;
+    typed = false;
+    composing = false;
+    clear();
+    overlay.remove();
+    host.classList.remove(
+      'inkcommons-typing-host',
+      'inkcommons-typing-position',
+    );
+    cache.clear();
+    oldText = new WeakMap();
+    resize.disconnect();
+    changes.disconnect();
+    theme.disconnect();
+    root.removeEventListener('input', input);
+    root.removeEventListener('compositionstart', compose);
+    root.removeEventListener('compositionend', commit);
+    doc.removeEventListener('selectionchange', caret);
+    root.removeEventListener('focus', caret);
+    root.removeEventListener('blur', caret);
+    win.removeEventListener('scroll', relayout, true);
+    win.removeEventListener('resize', relayout);
+    contrast.removeEventListener('change', relayout);
+    media.removeEventListener('change', relayout);
+  }
+
+  function configure(options: TypingOptions) {
+    if (disposed) return;
+    opts = typingOptions(options);
+    if (!opts.enabled) {
+      if (mounted) detach();
+      return;
+    }
+    cache.clear();
+    if (mounted) {
+      refresh();
+      return;
+    }
+    if (!registry || !win.Highlight) {
+      onError?.(new Error('CSS highlights unavailable'));
+      return;
+    }
+    loadEngine()
+      .then((module) => {
+        if (disposed || mounted || !opts.enabled) return;
+        engine = module;
+        mounted = true;
+        if (win.getComputedStyle(host).position === 'static')
+          host.classList.add('inkcommons-typing-position');
+        host.classList.add('inkcommons-typing-host');
+        host.append(overlay);
+        root.addEventListener('input', input);
+        root.addEventListener('compositionstart', compose);
+        root.addEventListener('compositionend', commit);
+        doc.addEventListener('selectionchange', caret);
+        root.addEventListener('focus', caret);
+        root.addEventListener('blur', caret);
+        win.addEventListener('scroll', relayout, true);
+        win.addEventListener('resize', relayout);
+        contrast.addEventListener('change', relayout);
+        media.addEventListener('change', relayout);
+        resize.observe(root);
+        for (const node of [doc.documentElement, doc.body]) {
+          theme.observe(node, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'data-theme'],
+          });
+        }
+        changes.observe(root, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+        refresh();
+      })
+      .catch((error) => {
+        if (!disposed && opts.enabled) {
+          detach();
+          onError?.(error);
+        }
+      });
+  }
+  configure(opts);
+  return {
+    configure,
+    refresh,
+    dispose() {
+      disposed = true;
+      if (mounted) detach();
+    },
+  };
+}

@@ -1,0 +1,63 @@
+/* Hide only ranges with a successfully painted local equivalent. */
+::highlight(inkcommons-cursive) {
+  color: transparent;
+  text-shadow: none;
+}
+.inkcommons-typing-position {
+  position: relative;
+}
+.inkcommons-typing-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
+  overflow: visible;
+  z-index: 1;
+}
+.inkcommons-typing-layer canvas {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+}
+.inkcommons-typing-host
+  > .cm-content
+  > .cm-line:not(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-header),
+.inkcommons-typing-host > .ProseMirror > p:not([data-raw]) {
+  font-size: 1.45em;
+  font-family: Georgia, serif;
+  line-height: 2.15;
+  letter-spacing: 0.045em;
+}
+@media print {
+  ::highlight(inkcommons-cursive) {
+    color: inherit;
+  }
+  .inkcommons-typing-layer {
+    display: none;
+  }
+}
+/* The nib is anchored at the bottom centre, including when mirrored. */
+.inkcommons-pen {
+  display: block;
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+  width: 14px;
+  height: 50px;
+  left: -7px;
+  top: -50px;
+  transform-origin: 50% 100%;
+  transform: rotate(38deg);
+  filter: drop-shadow(0 1px 1px #17283145);
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 50'%3E%3Cpath fill='%23172831' stroke='white' stroke-width='1.2' d='M2 5Q2 1 7 1T12 5V29L10 36H4L2 29Z'/%3E%3Cpath stroke='%23588088' stroke-width='1.3' d='M5 5V25'/%3E%3Cpath stroke='%23e3b673' stroke-width='2' d='M2 11H12M3 29H11M4 35H10'/%3E%3Cpath fill='%23f2cf89' stroke='%233e3326' stroke-width='.9' d='M4 36H10L12 41Q8 45 7 49Q6 45 2 41Z'/%3E%3Cpath stroke='%233e3326' d='M7 42V49'/%3E%3Ccircle fill='%233e3326' cx='7' cy='41' r='1.25'/%3E%3C/svg%3E");
+}
+.inkcommons-pen.is-left { transform: rotate(-38deg) }
+.inkcommons-pen[hidden] { display: none }

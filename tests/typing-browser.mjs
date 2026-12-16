@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
@@ -52,6 +53,10 @@ try {
     left: false,
     pen: false,
     links: false,
+    elements: {
+      paragraphs: true, lists: true, tasks: true, quotes: true,
+      headings: true, tables: true, callouts: true, footnotes: true,
+    },
     ornateCapitals: 'sentence',
   });
   await page.evaluate(() => {
@@ -171,9 +176,187 @@ try {
   });
   assert.equal(await page.locator('.inkcommons-typing-layer').count(), 0);
   assert.deepEqual(await page.evaluate(() => words()), []);
+  await page.setViewportSize({ width: 920, height: 900 });
+  await page.setContent(readFileSync('tests/fixtures/typing-live-preview.html', 'utf8'));
+  await page.addStyleTag({ path: 'typing.css' });
+  await page.evaluate(() => {
+    window.root = document.querySelector('.cm-content');
+    window.options = ink.typingOptions({ enabled: true, pen: true });
+    // Model CodeMirror's spacing marks on editable text. Widgets cannot
+    // be mapped to document positions or modified by this adapter.
+    const align = metrics => {
+      let changed = false;
+      const active = new Set(metrics.map(({ range }) => range.startContainer.parentElement));
+      for (const span of root.querySelectorAll('.inkcommons-word')) {
+        if (!active.has(span)) {
+          span.replaceWith(...span.childNodes);
+          changed = true;
+        }
+      }
+      for (const { range, tracking } of metrics) {
+        const parent = range.startContainer.parentElement;
+        if (parent.closest('.cm-embed-block')) throw Error('Widget in editor metrics');
+        if (parent.matches('.inkcommons-word')) continue;
+        const span = document.createElement('span');
+        span.className = 'inkcommons-word';
+        span.style.letterSpacing = tracking + 'px';
+        range.surroundContents(span);
+        changed = true;
+      }
+      return changed;
+    };
+    window.view = ink.mountCursiveTyping(root, ink.livePreviewSelector, options,
+      error => { throw error; }, align);
+    window.configure = elements =>
+      view.configure(ink.typingOptions({ ...options, elements }));
+  });
+  await page.waitForFunction(() => words().includes('Conseil'));
+  const all = await page.evaluate(() => words());
+  for (const token of ['Carnet', 'Au', 'Dimanche', 'brume', 'Prendre', 'Dessiner',
+    'martin', 'Étape', 'Rive', 'calmes', 'Revenir']) assert.ok(all.includes(token), token);
+  assert.equal(all.filter(word => word === 'Conseil').length, 1);
+  const sizes = await page.evaluate(() =>
+    ['Carnet', 'Au', 'Dimanche', 'brume'].map(token =>
+      document.querySelectorAll('canvas')[words().indexOf(token)].height));
+  assert.ok(sizes.every((size, i) => !i || sizes[i - 1] > size));
+  // A tighter theme line-height must shrink the strokes, not crop them.
+  const headingInkHeight = () => page.evaluate(() => {
+    const canvas = document.querySelector('canvas');
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const rows = new Set();
+    for (let i = 3; i < data.length; i += 4)
+      if (data[i]) rows.add(Math.floor(i / 4 / width));
+    return rows.size;
+  });
+  const normalHeight = await headingInkHeight();
+  await page.locator('.HyperMD-header-1').evaluate(el => el.style.lineHeight = '1');
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await headingInkHeight() < normalHeight);
+  await page.locator('.HyperMD-header-1').evaluate(el => el.style.removeProperty('line-height'));
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await headingInkHeight(), normalHeight);
+  const rows = await page.evaluate(() => {
+    const cell = root.querySelector('td:nth-child(2)');
+    const bounds = cell.getBoundingClientRect();
+    const lines = new Set();
+    for (const range of CSS.highlights.get('inkcommons-cursive')) {
+      if (!cell.contains(range.startContainer)) continue;
+      const rect = range.getBoundingClientRect();
+      if (rect.left < bounds.left || rect.right > bounds.right) throw Error('Overflow');
+      lines.add(rect.top);
+    }
+    return lines.size;
+  });
+  assert.ok(rows > 1);
+  // Native spaces survive even if the nib paints over them. Compare the
+  // actual pixel extents of neighbouring canvases in viewport coordinates.
+  for (const hand of await page.evaluate(() => ink.hands)) {
+    const gaps = await page.evaluate(async hand => {
+      view.configure({ ...options, hand });
+      await new Promise(requestAnimationFrame);
+      const canvases = document.querySelectorAll('.inkcommons-typing-layer canvas');
+      const gaps = [];
+      let previous;
+      Array.from(CSS.highlights.get('inkcommons-cursive')).forEach((range, index) => {
+        const cell = range.startContainer.parentElement.closest('td');
+        if (!cell) return;
+        const canvas = canvases[index];
+        const { width, height } = canvas;
+        const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+        let first = width, last = -1;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] <= 10) continue;
+          const x = Math.floor(i / 4) % width;
+          first = Math.min(first, x);
+          last = Math.max(last, x);
+        }
+        if (last < first) throw Error('Empty canvas for ' + range);
+        const box = canvas.getBoundingClientRect();
+        const scale = box.width / width;
+        const top = range.getBoundingClientRect().top;
+        const text = range.toString();
+        if (cell === previous?.cell && top === previous.top && /^\p{L}/u.test(text)) {
+          const left = box.left + first * scale;
+          gaps.push({ pair: previous.text + ' ' + text, pixels: left - previous.right });
+        }
+        previous = { cell, top, text, right: box.left + (last + 1) * scale };
+      });
+      return gaps;
+    }, hand);
+    for (const pair of ['dans les', 'les eaux', 'sur les', 'les montagnes'])
+      assert.ok(gaps.some(gap => gap.pair === pair), hand + ' missing ' + pair);
+    for (const { pair, pixels } of gaps)
+      assert.ok(pixels >= 5, hand + ' ' + pair + ' gap ' + pixels + 'px');
+  }
+  await page.evaluate(async () => {
+    view.configure(options);
+    await new Promise(requestAnimationFrame);
+  });
+  if (process.env.CURSIVE_SCREENSHOTS)
+    await page.screenshot({ path: '/tmp/cursive-elements-on.png' });
+
+  const cell = page.locator('td').first();
+  await cell.focus();
+  await page.waitForFunction(() => !words().includes('Rive') && words().includes('Belvédère'));
+  await cell.blur();
+  await page.waitForFunction(() => words().includes('Rive'));
+  await cell.evaluate(td => td.classList.add('is-editing'));
+  await page.waitForFunction(() => !words().includes('Rive'));
+  await cell.evaluate(td => {
+    td.classList.remove('is-editing');
+    td.innerHTML = '<div class="cm-editor"><div class="cm-content" contenteditable="true">Berge</div></div>';
+  });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(!(await page.evaluate(() => words())).includes('Berge'));
+  await cell.evaluate(td => td.innerHTML = '<div class="table-cell-wrapper">Rive nord</div>');
+  await page.waitForFunction(() => words().includes('Rive'));
+  await page.locator('.callout').evaluate(el => el.hidden = true);
+  await page.waitForFunction(() => !words().includes('Conseil'));
+  await page.locator('.callout').evaluate(el => el.hidden = false);
+  await page.waitForFunction(() => words().includes('Conseil'));
+  await page.locator('.HyperMD-header-1').click();
+  await page.waitForFunction(() => !document.querySelector('.inkcommons-pen').hidden);
+  await page.evaluate(() => configure({ headings: false, tables: false }));
+  await page.waitForFunction(() => !words().includes('Carnet') && !words().includes('Étape'));
+  assert.ok(await page.locator('.inkcommons-pen').isHidden());
+  assert.equal(await page.locator('.HyperMD-header .inkcommons-word').count(), 0);
+  await page.evaluate(() => {
+    root.blur();
+    getSelection().removeAllRanges();
+  });
+  const off = await page.evaluate(() => words());
+  for (const token of ['Au', 'Dimanche', 'Rive', 'calmes']) assert.ok(!off.includes(token));
+  for (const token of ['brume', 'Dessiner', 'Conseil']) assert.ok(off.includes(token));
+  if (process.env.CURSIVE_SCREENSHOTS)
+    await page.screenshot({ path: '/tmp/cursive-elements-off.png' });
+
+  await page.evaluate(() => {
+    root.insertAdjacentHTML('beforeend', `
+      <div class="cm-line HyperMD-table-row">Source</div>
+      <div class="cm-line HyperMD-footnote">Footnote</div>
+      <div class="cm-line"><span class="cm-inline-code">Code</span><span class="cm-comment">Comment</span>
+      <span class="cm-math">Math</span><span class="cm-hashtag">Tag</span>https://example.org</div>
+      <div class="cm-embed-block" contenteditable="false">Other</div>`);
+    configure({});
+  });
+  await page.waitForFunction(() => words().includes('Source') && words().includes('Footnote'));
+  for (const token of ['Code', 'Comment', 'Math', 'Tag', 'https', 'example', 'Other'])
+    assert.ok(!(await page.evaluate(() => words())).includes(token), token);
+  for (const [type, token] of Object.entries({
+    paragraphs: 'brume', tasks: 'Dessiner', lists: 'Prendre', quotes: 'martin',
+    tables: 'Source', headings: 'Dimanche', callouts: 'Revenir', footnotes: 'Footnote',
+  })) {
+    await page.evaluate(type => configure({ [type]: false }), type);
+    await page.waitForFunction(token => !words().includes(token), token);
+    if (type !== 'lists') assert.ok(await page.evaluate(() => words().includes('Prendre')));
+    if (type !== 'tasks') assert.ok(await page.evaluate(() => words().includes('Dessiner')));
+  }
+  await page.evaluate(() => view.dispose());
+  assert.deepEqual(await page.evaluate(() => words()), []);
   assert.deepEqual(errors, []);
   console.log(
-    'Cursive typing, exclusions, opt-out, motion, undo, IME and shared window cleanup passed.',
+    'Cursive typing, content switches, Live Preview widgets, exclusions, motion, undo, IME and cleanup passed.',
   );
 } finally {
   await browser.close();

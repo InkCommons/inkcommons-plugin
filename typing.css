@@ -26,10 +26,16 @@
   max-height: none;
   pointer-events: none;
 }
-.inkcommons-typing-host
-  > .cm-content
-  > .cm-line:not(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-header),
-.inkcommons-typing-host > .ProseMirror > p:not([data-raw]) {
+/* Keep the theme's own sizing on headings, widgets and disabled lines. */
+.inkcommons-type-paragraphs > .ProseMirror > p:not([data-raw]),
+:is(
+  .inkcommons-type-paragraphs > .cm-content > .cm-line:not(.HyperMD-list-line, .HyperMD-task-line, .HyperMD-quote, .HyperMD-footnote, .HyperMD-table-row),
+  .inkcommons-type-lists > .cm-content > .HyperMD-list-line:not(.HyperMD-task-line),
+  .inkcommons-type-tasks > .cm-content > .HyperMD-task-line,
+  .inkcommons-type-quotes > .cm-content > .HyperMD-quote:not(.HyperMD-list-line, .HyperMD-task-line),
+  .inkcommons-type-footnotes > .cm-content > .HyperMD-footnote,
+  .inkcommons-type-tables > .cm-content > .HyperMD-table-row
+):not(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-comment, .HyperMD-header, [class*="HyperMD-header-"], :has(.cm-embed-block)) {
   font-size: 1.45em;
   font-family: Georgia, serif;
   line-height: 2.15;

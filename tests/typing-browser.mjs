@@ -86,10 +86,17 @@ try {
     view.configure({ ...options, links: true });
   });
   await page.waitForFunction(() => words().includes('lien'));
+  // The highlight hides the native underline, so the link draws its own under the label.
+  const linkStyle = () => page.evaluate(() => {
+    const style = getComputedStyle(root.querySelector('a'));
+    return [root.parentElement.classList.contains('inkcommons-type-links'), style.textDecorationLine, style.boxShadow.includes('inset')];
+  });
+  assert.deepEqual(await linkStyle(), [true, 'none', true]);
   await page.locator('a').click();
   assert.ok(await page.evaluate(() => window.followed));
   await page.evaluate(() => view.configure(options));
   await page.waitForFunction(() => !words().includes('lien'));
+  assert.deepEqual(await linkStyle(), [false, 'underline', false]);
   await page.locator('p').last().click();
   await page.keyboard.press('End');
   await page.keyboard.type('Z');
@@ -229,6 +236,17 @@ try {
       if (data[i]) rows.add(Math.floor(i / 4 / width));
     return rows.size;
   });
+  // A line that holds an embedded widget keeps the theme's sizing, as the host marks it.
+  const embedSizes = await page.evaluate(() => {
+    root.insertAdjacentHTML('beforeend', '<div class="cm-line">Plain</div><div class="cm-line inkcommons-embed-line">Inline <span class="math math-block cm-embed-block">x</span></div>');
+    const [plain, embed] = Array.from(root.children).slice(-2);
+    const sizes = [plain, embed].map(line => getComputedStyle(line).fontSize);
+    plain.remove();
+    embed.remove();
+    return sizes;
+  });
+  assert.notEqual(embedSizes[0], embedSizes[1]);
+  assert.equal(embedSizes[1], await page.evaluate(() => getComputedStyle(root).fontSize));
   const normalHeight = await headingInkHeight();
   await page.locator('.HyperMD-header-1').evaluate(el => el.style.lineHeight = '1');
   await page.evaluate(() => new Promise(requestAnimationFrame));

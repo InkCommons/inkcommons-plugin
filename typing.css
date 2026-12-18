@@ -26,7 +26,10 @@
   max-height: none;
   pointer-events: none;
 }
-/* Keep the theme's own sizing on headings, widgets and disabled lines. */
+/* Keep the theme's own sizing on headings, widgets and disabled lines. The host marks each line
+   that holds an embedded widget (Obsidian's `.cm-embed-block`, such as inline `$$…$$`) with
+   `inkcommons-embed-line`, for example with a CodeMirror line decoration. This replaces
+   `:has(.cm-embed-block)`, which invalidates selectors broadly. */
 .inkcommons-type-paragraphs > .ProseMirror > p:not([data-raw]),
 :is(
   .inkcommons-type-paragraphs > .cm-content > .cm-line:not(.HyperMD-list-line, .HyperMD-task-line, .HyperMD-quote, .HyperMD-footnote, .HyperMD-table-row),
@@ -35,7 +38,7 @@
   .inkcommons-type-quotes > .cm-content > .HyperMD-quote:not(.HyperMD-list-line, .HyperMD-task-line),
   .inkcommons-type-footnotes > .cm-content > .HyperMD-footnote,
   .inkcommons-type-tables > .cm-content > .HyperMD-table-row
-):not(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-comment, .HyperMD-header, [class*="HyperMD-header-"], :has(.cm-embed-block)) {
+):not(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-comment, .HyperMD-header, [class*="HyperMD-header-"], .inkcommons-embed-line) {
   font-size: 1.45em;
   font-family: Georgia, serif;
   line-height: 2.15;
@@ -71,7 +74,11 @@
 .inkcommons-typing-host :is(.cm-underline, a[href]) .inkcommons-word {
   pointer-events: none;
 }
-/* A transparent highlight would otherwise hide the native underline. */
-.inkcommons-typing-host :is(.cm-underline, a[href])::highlight(inkcommons-cursive) {
-  text-decoration: underline var(--link-color, LinkText);
+/* A transparent highlight would otherwise hide the native underline, and ::highlight() takes
+   neither a border nor a shadow. Draw the underline under the link itself while labels are
+   painted. The repeated class outranks editor rules such as Obsidian's
+   `.markdown-source-view.mod-cm6 .cm-link .cm-underline`. */
+.inkcommons-typing-host.inkcommons-typing-host.inkcommons-type-links :is(.cm-underline, a[href]) {
+  text-decoration: none;
+  box-shadow: inset 0 -0.08em var(--link-color, LinkText);
 }

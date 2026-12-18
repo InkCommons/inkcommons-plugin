@@ -548,6 +548,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
     );
     for (const type of Object.keys(elementDefaults))
       host.classList.remove("inkcommons-type-" + type);
+    host.classList.remove("inkcommons-type-links");
     cache.clear();
     oldText = /* @__PURE__ */ new WeakMap();
     resize.disconnect();
@@ -569,6 +570,7 @@ function mountCursiveTyping(root, selector, initial, onError, alignWords) {
   function styleBlocks() {
     for (const type of Object.keys(elementDefaults))
       host.classList.toggle("inkcommons-type-" + type, opts.elements[type]);
+    host.classList.toggle("inkcommons-type-links", opts.links);
   }
   function configure(options) {
     if (disposed) return;

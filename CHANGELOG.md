@@ -5,6 +5,7 @@
 - Choose which kinds of text receive cursive ink. Support theme-sized headings, rendered callouts and wrapping table cells in Live Preview. Cells return to native text while editing.
 - Preserve visible word spacing in rendered table cells across all five handwriting styles.
 - Drop `:has` and the coloured `text-decoration` from `typing.css`, which the Obsidian plugin review flags. Hosts mark lines holding an embedded `.cm-embed-block` widget with `inkcommons-embed-line` to keep the theme's sizing. While link labels are painted, the host gets `inkcommons-type-links` and the link underline is an inset `box-shadow` in `--link-color`: same colour and thickness, about a pixel lower and continuous under descenders.
+- Declare the cursive content types directly, so that `dist/types/typing.d.ts` no longer declares `elementDefaults` only for its type. The Obsidian plugin review flagged it in the vendored copy.
 
 ## 0.1.1
 

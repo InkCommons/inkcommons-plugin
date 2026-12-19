@@ -4,17 +4,7 @@ export declare const capitalModes: readonly ["sentence", "word", "always", "neve
 export type OrnateCapitals = (typeof capitalModes)[number];
 export declare const timings: readonly ["letter", "lift", "word"];
 export type MarkTiming = (typeof timings)[number];
-declare const elementDefaults: Readonly<{
-    paragraphs: true;
-    lists: true;
-    tasks: true;
-    quotes: true;
-    headings: true;
-    tables: true;
-    callouts: true;
-    footnotes: true;
-}>;
-type ContentType = keyof typeof elementDefaults;
+type ContentType = 'paragraphs' | 'lists' | 'tasks' | 'quotes' | 'headings' | 'tables' | 'callouts' | 'footnotes';
 export type TypingElements = Record<ContentType, boolean>;
 export interface TypingOptions {
     accents: MarkTiming;

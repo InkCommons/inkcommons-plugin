@@ -6,6 +6,7 @@
 - Preserve visible word spacing in rendered table cells across all five handwriting styles.
 - Drop `:has` and the coloured `text-decoration` from `typing.css`, which the Obsidian plugin review flags. Hosts mark lines holding an embedded `.cm-embed-block` widget with `inkcommons-embed-line` to keep the theme's sizing. While link labels are painted, the host gets `inkcommons-type-links` and the link underline is an inset `box-shadow` in `--link-color`: same colour and thickness, about a pixel lower and continuous under descenders.
 - Declare the cursive content types directly, so that `dist/types/typing.d.ts` no longer declares `elementDefaults` only for its type. The Obsidian plugin review flagged it in the vendored copy.
+- Update the cursive engine from 098c12c to InkCommons Cursive 4a22591. Acronyms, identifiers and units such as LED, TP1, 5V and °C keep plain capitals, and capitals in numeric tokens are scaled to digit height. The five hands keep their names and ids.
 
 ## 0.1.1
 

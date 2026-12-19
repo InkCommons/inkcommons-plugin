@@ -16,7 +16,9 @@ export type MarkTiming = (typeof timings)[number];
 function timing(value: unknown): MarkTiming {
   return timings.find((t) => t === value) ?? 'lift';
 }
-const elementDefaults = Object.freeze({
+type ContentType = 'paragraphs' | 'lists' | 'tasks' | 'quotes' | 'headings' | 'tables' | 'callouts' | 'footnotes';
+// Typed explicitly so that the declarations do not keep this constant only for its type.
+const elementDefaults: Readonly<Record<ContentType, true>> = Object.freeze({
   paragraphs: true,
   lists: true,
   tasks: true,
@@ -27,7 +29,6 @@ const elementDefaults = Object.freeze({
   footnotes: true,
 });
 
-type ContentType = keyof typeof elementDefaults;
 export type TypingElements = Record<ContentType, boolean>;
 
 function typingElements(input: unknown): TypingElements {

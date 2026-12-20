@@ -31,7 +31,7 @@
     "test:browser": "node tests/browser.mjs && node tests/typing-browser.mjs"
   },
   "dependencies": {
-    "@inkcommons/core": "github:InkCommons/inkcommons-core#a259080026a8a815b00e043cdaf828a40140d40e"
+    "@inkcommons/core": "github:InkCommons/inkcommons-core#33a59e87dc1ff35844976b88dc0963ef15583255"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

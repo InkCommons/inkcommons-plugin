@@ -16,3 +16,22 @@ const host: any = {
   removeReferenceConditionally: async () => ({ status: 'removed' }),
 };
 (window as any).inkTest = { plugin: createInkCommonsPlugin(host), context, preferences, getContent: () => content };
+
+// Formula preview with a local reader double and synthetic straight segments.
+const formulaSource = '<ink xmlns="http://www.w3.org/2003/InkML">' + [[10, 10, 10, 50], [30, 30, 60, 30], [45, 15, 45, 45], [80, 10, 80, 50]]
+  .map(([x0, y0, x1, y1]) => `<trace>${x0} ${y0}, ${(x0 + x1) / 2} ${(y0 + y1) / 2}, ${x1} ${y1}</trace>`).join('') + '</ink>';
+const symbol = (label: string, strokes: number[], alternatives: string[] = []) => ({ label, score: 0.9, ink: strokes.map(stroke => ({ stroke, start: 0, end: 3 })), alternatives: alternatives.map((l, i) => ({ label: l, score: 0.05 - i * 0.01 })) });
+const formulaHost: any = {
+  ...host, readAttachment: async () => ({ status: 'read', attachment: { ...attachment, format: 'inkml' }, content: formulaSource }),
+  formula: {
+    model: { id: 'test', experimental: true, model: { id: 'test-model', version: '1' }, vocabulary: 'inkcommons-math/1', card: '', module: { name: 'module', path: 'm', url: '', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0 },
+      pairs: { name: 'pairs', path: 'p', url: '', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0 }, pairsAlphabet: { name: 'pairsAlphabet', path: 'pa', url: '', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0 },
+      context: { name: 'context', path: 'c', url: '', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0 }, contextAlphabet: { name: 'contextAlphabet', path: 'ca', url: '', sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', bytes: 0 } },
+    readArtifact: async () => new Uint8Array(0),
+  },
+};
+const formulaRuntime = async () => ({ recognize: async () => ({
+  kind: 'math', version: 1, vocabulary: 'inkcommons-math/1', partial: false, model: { id: 'test-model', version: '1' },
+  candidates: [{ score: 0.9, symbols: [symbol('1', [0], ['l']), symbol('+', [1, 2]), symbol('1', [3], ['7'])], relations: [{ parent: 0, child: 1, relation: 'Right' }, { parent: 1, child: 2, relation: 'Right' }], latex: '1 + 1', mathml: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1</mn></math>', unassigned: [] }],
+}) });
+(window as any).inkTest.formula = { plugin: createInkCommonsPlugin(formulaHost, { formulaRuntime }), context };

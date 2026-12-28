@@ -23,7 +23,8 @@
     "README.md",
     "CHANGELOG.md",
     "typing.css",
-    "vendor/cursive-LICENSE"
+    "vendor/cursive-LICENSE",
+    "vendor/recognition-LICENSE"
   ],
   "scripts": {
     "build": "node build.mjs",

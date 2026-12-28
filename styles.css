@@ -7,3 +7,13 @@
 .inkcommons-widget .inkcommons-warning{flex-basis:100%}
 .inkcommons-widget .inkcommons-action,.inkcommons-widget .inkcommons-menu summary{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:4px;cursor:pointer}
 .inkcommons-widget .inkcommons-menu{position:relative}.inkcommons-widget .inkcommons-menu summary{list-style:none}.inkcommons-widget .inkcommons-menu[open]{z-index:2}.inkcommons-widget .inkcommons-menu button{display:block;white-space:nowrap}
+.inkcommons-formula{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .5rem}
+.inkcommons-formula .inkcommons-formula-ink{flex:0 0 100%;display:block;width:100%;max-width:600px;max-height:240px;background:white;color:black}
+.inkcommons-formula .inkcommons-formula-stroke{stroke:currentColor}
+.inkcommons-formula .inkcommons-formula-highlight{stroke:Highlight;stroke-opacity:.7}
+.inkcommons-formula .inkcommons-formula-unassigned{stroke:GrayText;stroke-dasharray:2 2}
+.inkcommons-formula .inkcommons-formula-rendering,.inkcommons-formula .inkcommons-formula-status{flex:0 0 100%;margin:0;overflow-x:auto}
+.inkcommons-formula .inkcommons-formula-symbols,.inkcommons-formula .inkcommons-formula-alternatives,.inkcommons-formula .inkcommons-formula-actions{display:flex;flex-wrap:wrap;gap:.25rem}
+.inkcommons-formula button{cursor:pointer;min-width:30px;min-height:30px}
+.inkcommons-formula button[aria-pressed="true"]{outline:2px solid Highlight}
+.inkcommons-formula button.is-corrected{font-style:italic}

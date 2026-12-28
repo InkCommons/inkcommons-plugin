@@ -43,5 +43,31 @@ try {
   await previewImage.evaluate(image => image.decode());
   assert.ok(await previewImage.evaluate(image => image.naturalWidth > 0));
   await page.evaluate(() => { window.preview.dispose(); window.inkTest.plugin.dispose(); });
-  console.log('Shared editor, opaque token, host creation, reference insertion and preview: OK');
+  // Formula preview, in a secure context (localhost) as Web Crypto requires; the route serves the page without network.
+  // Keyboard focus on a symbol highlights its stroke; an alternative corrects it.
+  const formulaPage = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  formulaPage.on('pageerror', error => errors.push(error.message));
+  await formulaPage.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="editor"></div><div id="preview"></div>' }));
+  await formulaPage.goto('http://localhost/');
+  assert.equal(await formulaPage.evaluate(() => isSecureContext), true);
+  await formulaPage.addStyleTag({ path: 'styles.css' });
+  await formulaPage.addScriptTag({ content: bundle.outputFiles[0].text });
+  await formulaPage.evaluate(async () => {
+    const read = await window.inkTest.formula.plugin.readFormula(window.inkTest.formula.context, 'occ');
+    if (read.status !== 'ready') throw new Error(JSON.stringify(read));
+    await read.session.mount(document.getElementById('preview')).ready;
+  });
+  const formula = formulaPage.locator('#preview');
+  assert.equal(await formula.locator('.inkcommons-formula-stroke').count(), 4);
+  assert.equal(await formula.locator('code').textContent(), '1 + 1');
+  await formulaPage.getByRole('button', { name: 'Symbol 3: 1' }).focus(); await formulaPage.keyboard.press('Enter');
+  assert.equal(await formula.locator('.inkcommons-formula-highlight').getAttribute('data-trace'), '3');
+  assert.ok((await formula.locator('.inkcommons-formula-highlight').boundingBox()).width > 0);
+  await formulaPage.getByRole('button', { name: 'Replace 1 with 7' }).click();
+  assert.equal(await formula.locator('code').textContent(), '1 + 7');
+  await formulaPage.getByRole('button', { name: 'Undo correction' }).click();
+  assert.equal(await formula.locator('code').textContent(), '1 + 1');
+  await formulaPage.evaluate(() => window.inkTest.formula.plugin.dispose());
+  assert.deepEqual(errors, []);
+  console.log('Shared editor, opaque token, host creation, reference insertion, preview and formula preview: OK');
 } finally { await browser.close(); }

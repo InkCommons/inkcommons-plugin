@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add optional local formula reading (InkCommons Recognition M8.16). Through the new `formula` host capability, `readFormula` reads selected strokes with a host-supplied, digest-checked maths model loaded on first use. `MATH_PREVIEW_M8_17B` pins the M8.17b preview and is never enabled by default. A formula session keeps every candidate and alternative and corrects one symbol through the graph, with undo. Its preview highlights the strokes of a symbol and uses the host renderer, or shows the LaTeX. A Core `FormulaHandoff`, bound to the occurrence and its revision, opens the host equation editor; stale results are dropped and an uncertain insertion is never retried. Existing hosts are unchanged. The maths module glue from InkCommons Recognition f95f00a is vendored; the module and the models are not bundled.
 - Choose which kinds of text receive cursive ink. Support theme-sized headings, rendered callouts and wrapping table cells in Live Preview. Cells return to native text while editing.
 - Preserve visible word spacing in rendered table cells across all five handwriting styles.
 - Drop `:has` and the coloured `text-decoration` from `typing.css`, which the Obsidian plugin review flags. Hosts mark lines holding an embedded `.cm-embed-block` widget with `inkcommons-embed-line` to keep the theme's sizing. While link labels are painted, the host gets `inkcommons-type-links` and the link underline is an inset `box-shadow` in `--link-color`: same colour and thickness, about a pixel lower and continuous under descenders.

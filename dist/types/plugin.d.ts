@@ -1,5 +1,6 @@
 import { editDrawingResult } from '@inkcommons/core/editor/host';
-import type { CreateResult, EditResult, FlattenResult, InkContext, InkHost, RemoveResult } from './host';
+import type { CreateResult, EditResult, FlattenResult, FormulaReadResult, InkContext, InkHost, RemoveResult } from './host';
+import { type FormulaRuntime } from './formula/loader';
 import { type PreviewHandle, type PreviewOptions } from './preview';
 type DrawingEditResult = Awaited<ReturnType<typeof editDrawingResult>>;
 type HostDrawOptions = NonNullable<Parameters<typeof editDrawingResult>[2]>;
@@ -12,6 +13,18 @@ export interface PluginOptions {
     editor?: EditorAdapter;
     gridVisible?: boolean;
     gridSpacing?: number;
+    /** Instantiates the verified maths module; for host integration tests. Production uses the InkCommons Recognition glue. */
+    formulaRuntime?: FormulaRuntime;
+}
+export interface FormulaReadOptions extends OperationOptions {
+    /**
+     * Trace ordinals of the formula, in writing order. Default: every trace of the drawing. A stored
+     * region with exactly these traces is reopened without loading the model. The returned session
+     * lives until it is closed, this signal aborts or the plugin is disposed.
+     */
+    strokes?: readonly number[];
+    /** Integer from 1 to 16. Default 5. */
+    maxCandidates?: number;
 }
 export interface OperationOptions {
     signal?: AbortSignal;
@@ -29,6 +42,8 @@ export interface InkCommonsPlugin {
         mode: 'copy' | 'overwrite';
     }): Promise<FlattenResult>;
     mountPreview(container: HTMLElement, context: InkContext, occurrenceToken: unknown, options?: PreviewOptions): PreviewHandle;
+    /** Read handwritten maths locally. `unsupported` without the host's optional formula capability. */
+    readFormula(context: InkContext, occurrenceToken: unknown, options?: FormulaReadOptions): Promise<FormulaReadResult>;
     dispose(): void;
 }
 /** A plugin instance owns its operations; it never owns the host's vault or note editor. */

@@ -1,4 +1,7 @@
 import type { EditorStorage, MermaidRenderer } from '@inkcommons/core/editor/host';
+import type { EditedFormula, FormulaHandoff, FormulaRejection } from '@inkcommons/core';
+import type { FormulaArtifact, FormulaModel } from './formula/model';
+import type { FormulaSession } from './formula/session';
 
 /** All opaque values belong to the host and are returned without inspection or copying. */
 export interface InkContext {
@@ -38,6 +41,8 @@ export interface InkHost {
   editorStorage?: EditorStorage;
   /** Optional isolated local renderer; never receives vault or note capabilities. */
   renderMermaid?: MermaidRenderer;
+  /** Optional local formula reading. Without it the plugin offers no formula command. */
+  formula?: FormulaHost;
   /** Deliver command outcomes, including late unlinked or unknown results, to the user. */
   reportResult(result: EditResult | RemoveResult): void;
   editorContainer(context: InkContext): HTMLElement;
@@ -69,3 +74,53 @@ export type CreateResult =
 export type EditResult = { status: 'saved'; attachment: Attachment } | { status: 'unlinked'; attachment: Attachment; reason: 'cancelled' | 'conflict' | 'failed' } | DefiniteFailure | { status: 'unchanged' | 'emptied' | 'unsupported' } | { status: 'unknown'; operation: 'replace'; attachment?: Attachment; path?: string; message?: string };
 export type RemoveResult = { status: 'removed'; attachment: 'kept' | 'trashed'; reason?: 'cancelled' | 'conflict' | 'failed' } | { status: 'unknown'; operation: 'remove' | 'trash'; attachment: Attachment; path?: string; message?: string } | DefiniteFailure | { status: 'unsupported' };
 export type FlattenResult = CreateResult | EditResult;
+
+/**
+ * Optional local formula reading and equation editing. The host chooses the model as an explicit
+ * opt-in and supplies its files; it keeps its renderer, equation editor and note transactions.
+ * No method receives ink samples.
+ */
+export interface FormulaHost {
+  /** The pinned reader, for instance MATH_PREVIEW_M8_17B. Never chosen by the plugin. */
+  readonly model: FormulaModel;
+  /** Rescore with the model's LaTeX prior. Default true. */
+  readonly prior?: boolean;
+  /** Vocabularies the host renders and edits. Default: every vocabulary Core knows. */
+  readonly vocabularies?: readonly string[];
+  /** Bytes of a pinned file from the host's store, or null when it has none (offline or not downloaded). The plugin checks the digest. */
+  readArtifact(artifact: FormulaArtifact, options: CallOptions): Promise<Uint8Array | ArrayBuffer | null>;
+  /** Render LaTeX (and MathML when available) in `document`, the window that shows the preview. Without it, the preview shows the LaTeX. */
+  renderFormula?(input: { latex: string; mathml?: string; document: Document }, options: CallOptions): Promise<FormulaRendering>;
+  /** Open the host equation editor on a hand-off. Dismissing it, or losing focus without confirming, is `cancelled`. */
+  editFormula?(context: InkContext, handoff: FormulaHandoff, options: CallOptions): Promise<{ status: 'confirmed'; latex: string } | { status: 'cancelled' }>;
+  /** Whether two LaTeX strings have the same layout. Default: exact equality. */
+  sameLayout?(handedOff: string, returned: string): boolean;
+  /** Insert an accepted equation in one undoable note transaction. CAS on note revision, occurrence and the attachment revision read when the formula was read. */
+  insertFormulaConditionally?(context: InkContext, input: { occurrenceToken: unknown; attachment: Attachment; formula: EditedFormula }, options: CallOptions): Promise<FormulaInsertion>;
+  /** Outcomes of preview actions, including late `unknown` results. */
+  reportResult?(result: FormulaEditResult): void;
+}
+export type FormulaRendering = { status: 'rendered'; element: Element } | { status: 'failed'; message?: string };
+export type FormulaInsertion = { status: 'inserted' } | DefiniteFailure | UnknownOutcome;
+export type FormulaUnavailable = { status: 'unavailable'; reason: 'missing' | 'digest' | 'module'; artifact?: string; message?: string };
+/**
+ * `unsupported` reasons: `capability` (no formula or read capability), `format` (not InkML),
+ * `vocabulary` (a stored or new reading in a vocabulary the host does not support, kept as it is),
+ * `annotation` (a later or malformed maths annotation, never rewritten), `strokes` (not a set of
+ * traces of this drawing, or overlapping another region), `layout` (no candidate).
+ */
+export type FormulaReadResult =
+  | { status: 'ready'; session: FormulaSession }
+  | { status: 'unsupported'; reason: 'capability' | 'format' | 'vocabulary' | 'annotation' | 'strokes' | 'layout' }
+  | FormulaUnavailable
+  | DefiniteFailure;
+/**
+ * `stale`: the reading no longer matches the note, the drawing or the session and was dropped
+ * without inserting anything. `unknown`: the insertion may have committed; it is never retried.
+ */
+export type FormulaEditResult =
+  | { status: 'inserted'; formula: EditedFormula }
+  | { status: 'stale'; reason: FormulaRejection }
+  | { status: 'unknown'; operation: 'insert-formula'; formula: EditedFormula; path?: string; message?: string }
+  | DefiniteFailure
+  | { status: 'unsupported' };

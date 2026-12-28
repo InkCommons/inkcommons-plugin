@@ -1,5 +1,8 @@
 import { emptyDrawing, toInkml, drawingFormat, editDrawing, editDrawingResult, flattenInkTiming } from '@inkcommons/core/editor/host';
-import type { Attachment, CallOptions, CreateResult, DefiniteFailure, EditResult, FlattenResult, InkContext, InkFormat, InkHost, ReferenceWrite, RemoveResult } from './host';
+import { checkMathResult, FormulaHandoffs, MATH_VOCABULARIES, readMathAnnotation, readRecognitionInk, supportsMathVocabulary, updateMathRegions, type MathResult } from '@inkcommons/core';
+import type { Attachment, CallOptions, CreateResult, DefiniteFailure, EditResult, FlattenResult, FormulaReadResult, InkContext, InkFormat, InkHost, ReferenceWrite, RemoveResult } from './host';
+import { loadFormulaReader, type FormulaLoad, type FormulaReader, type FormulaRuntime } from './formula/loader';
+import { createFormulaSession, type FormulaSession } from './formula/session';
 import { requireSafeSvg } from './safe-svg';
 import { mountPreview, type PreviewHandle, type PreviewOptions } from './preview';
 
@@ -15,6 +18,18 @@ export interface PluginOptions {
   editor?: EditorAdapter;
   gridVisible?: boolean;
   gridSpacing?: number;
+  /** Instantiates the verified maths module; for host integration tests. Production uses the InkCommons Recognition glue. */
+  formulaRuntime?: FormulaRuntime;
+}
+export interface FormulaReadOptions extends OperationOptions {
+  /**
+   * Trace ordinals of the formula, in writing order. Default: every trace of the drawing. A stored
+   * region with exactly these traces is reopened without loading the model. The returned session
+   * lives until it is closed, this signal aborts or the plugin is disposed.
+   */
+  strokes?: readonly number[];
+  /** Integer from 1 to 16. Default 5. */
+  maxCandidates?: number;
 }
 export interface OperationOptions { signal?: AbortSignal }
 export interface CreateOptions extends OperationOptions { storage?: 'attachment' | 'inline' }
@@ -24,6 +39,8 @@ export interface InkCommonsPlugin {
   remove(context: InkContext, occurrenceToken: unknown, options: OperationOptions & { deleteAttachment: boolean }): Promise<RemoveResult>;
   flatten(context: InkContext, occurrenceToken: unknown, options: OperationOptions & { mode: 'copy' | 'overwrite' }): Promise<FlattenResult>;
   mountPreview(container: HTMLElement, context: InkContext, occurrenceToken: unknown, options?: PreviewOptions): PreviewHandle;
+  /** Read handwritten maths locally. `unsupported` without the host's optional formula capability. */
+  readFormula(context: InkContext, occurrenceToken: unknown, options?: FormulaReadOptions): Promise<FormulaReadResult>;
   dispose(): void;
 }
 const textError = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -32,6 +49,11 @@ const failed = (error: unknown): DefiniteFailure => ({ status: 'failed', message
 function safeSource(source: string): void {
   if (source.length > 4_000_000 || /<!DOCTYPE/i.test(source)) throw new Error('Unsupported or oversized drawing.');
   if (drawingFormat(source) === 'svg') requireSafeSvg(source);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) { Object.freeze(value); for (const v of Object.values(value)) deepFreeze(v); }
+  return value;
 }
 
 /** A plugin instance owns its operations; it never owns the host's vault or note editor. */
@@ -55,6 +77,25 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
     if (disposed || external?.aborted) abort(); else external?.addEventListener('abort', abort, { once: true });
     return { signal: controller.signal, done: () => { pending.delete(controller); external?.removeEventListener('abort', abort); } };
   };
+  // Revisions of each occurrence's drawing as far as this plugin knows: they change on its own
+  // writes and when a formula session finds a different drawing. Never a content digest.
+  // Opaque occurrence tokens get a number by identity; object tokens are not kept alive.
+  const objectTokens = new WeakMap<object, number>(), valueTokens = new Map<unknown, number>();
+  let nextToken = 0;
+  const occurrenceKey = (occurrence: unknown): number => {
+    const map = (typeof occurrence === 'object' && occurrence !== null) || typeof occurrence === 'function' ? objectTokens as unknown as Map<unknown, number> : valueTokens;
+    if (!map.has(occurrence)) map.set(occurrence, nextToken++);
+    return map.get(occurrence)!;
+  };
+  const drawingKey = (context: InkContext, occurrence: unknown) => JSON.stringify([context.vaultId, context.noteId, occurrenceKey(occurrence)]);
+  const generations = new Map<string, number>();
+  const generation = (context: InkContext, occurrence: unknown) => String(generations.get(drawingKey(context, occurrence)) ?? 0);
+  const changed = (context: InkContext, occurrence: unknown) => { const key = drawingKey(context, occurrence); generations.set(key, (generations.get(key) ?? 0) + 1); };
+  const sessions = new Set<FormulaSession>();
+  const handoffs = new FormulaHandoffs(host.formula?.vocabularies ? { vocabularies: host.formula.vocabularies } : {});
+  let loading: Promise<FormulaLoad> | null = null;
+  let reader: FormulaReader | null = null;
+  const loader = new AbortController();
   const editorOptions = (signal: AbortSignal): HostDrawOptions => ({ tool: 'free', sketch: true, full: true, ink: 'full', expandable: true, minWidth: 1200, minHeight: 800, signal, gridVisible: options.gridVisible, gridSpacing: options.gridSpacing, storage: host.editorStorage, renderMermaid: host.renderMermaid });
   const validate = async (context: InkContext, call: CallOptions): Promise<DefiniteFailure | null> => {
     if (call.signal.aborted) return cancelled();
@@ -87,6 +128,8 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
   const replace = async (context: InkContext, occurrenceToken: unknown, attachment: Attachment, content: string, format: InkFormat, call: CallOptions): Promise<EditResult> => {
     if (!host.replaceAttachmentConditionally) return { status: 'unsupported' };
     if (call.signal.aborted) return cancelled();
+    // Any dispatched replacement may change the ink: readings of this occurrence become stale.
+    changed(context, occurrenceToken);
     try {
       const result = await host.replaceAttachmentConditionally(context, { occurrenceToken, attachment, content, format }, call);
       return result.status === 'unknown' ? { status: 'unknown', operation: 'replace', attachment: result.attachment ?? attachment, path: result.path, message: result.message } : result;
@@ -187,8 +230,87 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
       return await createFile(context, flattened, input.attachment.format, call, attachment => host.insertCopyReferenceConditionally!(context, { occurrenceToken: occurrence, attachment }, call));
     } finally { lease.done(); }
   };
+  const load = async (signal: AbortSignal): Promise<FormulaLoad> => {
+    const formula = host.formula!;
+    if (reader) return { status: 'ready', reader };
+    // One load for every caller; a caller that leaves does not cancel it for the others.
+    loading ??= loadFormulaReader((artifact, call) => formula.readArtifact(artifact, call), formula.model, { signal: loader.signal, prior: formula.prior, runtime: options.formulaRuntime })
+      .then(result => { if (result.status === 'ready') reader = result.reader; else loading = null; return result; });
+    const left = new Promise<FormulaLoad>(resolve => {
+      if (signal.aborted) resolve({ status: 'cancelled' });
+      signal.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+    });
+    return Promise.race([loading, left]);
+  };
+  const readFormula: InkCommonsPlugin['readFormula'] = async (context, occurrence, op = {}) => {
+    const formula = host.formula;
+    if (!formula || !host.readAttachment) return { status: 'unsupported', reason: 'capability' };
+    const vocabularies = formula.vocabularies ?? MATH_VOCABULARIES;
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      const invalid = await validate(context, call); if (invalid) return invalid;
+      const revision = generation(context, occurrence);
+      const input = await read(context, occurrence, call); if (input.status !== 'read') return input as Exclude<typeof input, { status: 'unsupported' }>;
+      if (call.signal.aborted) return cancelled();
+      const source = input.content;
+      try { safeSource(source); } catch (error) { return failed(error); }
+      if (drawingFormat(source) !== 'inkml') return { status: 'unsupported', reason: 'format' };
+      let ink;
+      try { ink = readRecognitionInk(source); } catch { return { status: 'unsupported', reason: 'format' }; }
+      const strokes = [...(op.strokes ?? ink.map((_, i) => i))];
+      if (!strokes.length || new Set(strokes).size !== strokes.length || strokes.some(s => !Number.isInteger(s) || s < 0 || s >= ink.length || !ink[s].length)) {
+        return { status: 'unsupported', reason: 'strokes' };
+      }
+      const annotation = readMathAnnotation(source, { vocabularies });
+      if (annotation.status === 'unsupported' || annotation.status === 'invalid') return { status: 'unsupported', reason: 'annotation' };
+      const stored = annotation.regions.find(r => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
+      if (stored && !stored.supported) return { status: 'unsupported', reason: 'vocabulary' };
+      let result: MathResult, origin: 'stored' | 'recognized';
+      if (stored?.result) { result = stored.result; origin = 'stored'; }
+      else {
+        if (annotation.regions.some(r => r.strokes.some(s => strokes.includes(s)))) return { status: 'unsupported', reason: 'strokes' };
+        if (!supportsMathVocabulary(formula.model.vocabulary, vocabularies)) return { status: 'unsupported', reason: 'vocabulary' };
+        const loaded = await load(call.signal);
+        if (loaded.status === 'cancelled' || call.signal.aborted) return cancelled();
+        if (loaded.status !== 'ready') return loaded;
+        let value: unknown;
+        try { value = await loaded.reader.recognize(strokes.map(s => ink[s]), { signal: call.signal, ...(op.maxCandidates === undefined ? {} : { maxCandidates: op.maxCandidates }) }); }
+        catch (error) { return call.signal.aborted ? cancelled() : failed(error); }
+        // A reading that arrives after cancellation is dropped.
+        if (call.signal.aborted) return cancelled();
+        const check = checkMathResult(value, strokes.map(s => ink[s].length), vocabularies);
+        if (check === 'unsupported-vocabulary') return { status: 'unsupported', reason: 'vocabulary' };
+        if (check === 'invalid') return failed('The maths reader returned an invalid result.');
+        result = value as MathResult;
+        if (result.partial || result.vocabulary !== formula.model.vocabulary || result.model.id !== formula.model.model.id || result.model.version !== formula.model.model.version) {
+          return failed('The maths reader does not match its pinned model.');
+        }
+        try { updateMathRegions(source, [{ strokes, result }]); } catch { return { status: 'unsupported', reason: 'strokes' }; }
+        origin = 'recognized';
+      }
+      if (!result.candidates.length) return { status: 'unsupported', reason: 'layout' };
+      // The ink changed while it was read.
+      if (generation(context, occurrence) !== revision) return { status: 'conflict' };
+      const life = new AbortController();
+      const end = () => life.abort();
+      if (disposed || op.signal?.aborted) end(); else op.signal?.addEventListener('abort', end, { once: true });
+      const session = createFormulaSession({
+        host, context, occurrence, attachment: input.attachment, source, strokes: Object.freeze(strokes), result: deepFreeze(structuredClone(result)), origin, ink, handoffs,
+        document: attachment => JSON.stringify([context.vaultId, context.noteId, occurrenceKey(occurrence), attachment.id]),
+        revision: () => generation(context, occurrence),
+        changed: () => changed(context, occurrence),
+        validate: c => validate(context, c),
+        read: c => read(context, occurrence, c),
+        acquire, signal: life.signal,
+        onClose: () => { sessions.delete(session); op.signal?.removeEventListener('abort', end); },
+      });
+      if (session.closed) return cancelled();
+      sessions.add(session);
+      return { status: 'ready', session };
+    } finally { lease.done(); }
+  };
   const api: InkCommonsPlugin = {
-    create, edit, remove, flatten,
+    create, edit, remove, flatten, readFormula,
     mountPreview(container, context, occurrence, op = {}) {
       if (disposed) return { ready: Promise.resolve({ status: 'cancelled' }), dispose() {} };
       const handle = mountPreview(host, container, context, occurrence, { ...op, onResult: result => {
@@ -200,7 +322,14 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
       if (op.signal?.aborted) handle.dispose(); else op.signal?.addEventListener('abort', handle.dispose, { once: true });
       return handle;
     },
-    dispose() { if (disposed) return; disposed = true; for (const controller of pending) controller.abort(); for (const preview of [...previews]) preview.dispose(); },
+    dispose() {
+      if (disposed) return;
+      disposed = true; loader.abort();
+      for (const controller of pending) controller.abort();
+      for (const preview of [...previews]) preview.dispose();
+      for (const session of [...sessions]) session.close();
+      handoffs.cancelDocument();
+    },
   };
   return api;
 }

@@ -23,7 +23,8 @@
     "README.md",
     "CHANGELOG.md",
     "typing.css",
-    "vendor/cursive-LICENSE"
+    "vendor/cursive-LICENSE",
+    "vendor/recognition-LICENSE"
   ],
   "scripts": {
     "build": "node build.mjs",
@@ -31,7 +32,7 @@
     "test:browser": "node tests/browser.mjs && node tests/typing-browser.mjs"
   },
   "dependencies": {
-    "@inkcommons/core": "github:InkCommons/inkcommons-core#33a59e87dc1ff35844976b88dc0963ef15583255"
+    "@inkcommons/core": "github:InkCommons/inkcommons-core#ffc553e37dca7e47c7fb31d58cbf370b8ba66acc"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

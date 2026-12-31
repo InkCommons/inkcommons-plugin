@@ -85,7 +85,7 @@ function settings({ maxCandidates, ruling, prior, systems } = {}) {
   return { maxCandidates, ruling, prior, systems };
 }
 async function createMathRecognizer(wasm, {
-  pairs,
+  pairs: pairs2,
   pairsAlphabet,
   context,
   contextAlphabet,
@@ -93,7 +93,7 @@ async function createMathRecognizer(wasm, {
   prior,
   priorWeight
 }) {
-  const files = [pairs, pairsAlphabet, context, contextAlphabet];
+  const files = [pairs2, pairsAlphabet, context, contextAlphabet];
   if (files.some((p) => !(p instanceof Uint8Array) || !p.byteLength)) {
     throw new TypeError("expected nonempty Uint8Array model files");
   }
@@ -110,7 +110,7 @@ async function createMathRecognizer(wasm, {
   const api = new WebAssembly.Instance(module).exports;
   const id = encoder.encode(JSON.stringify({ id: model.id, version: model.version }));
   send(api, parts(...files, id));
-  receive(api, api.load_math(pairs.length, pairsAlphabet.length, context.length, contextAlphabet.length));
+  receive(api, api.load_math(pairs2.length, pairsAlphabet.length, context.length, contextAlphabet.length));
   if (prior) {
     send(api, parts(prior));
     receive(api, api.load_math_prior(priorWeight));
@@ -240,19 +240,256 @@ async function loadFormulaReader(read, model, options) {
   }
 }
 
-// src/formula/session.ts
-import { mathVocabularyLabels, updateMathRegions } from "@inkcommons/core";
+// src/formula/select.ts
+var svgNs = "http://www.w3.org/2000/svg";
+function inside(p, loop) {
+  let result = false;
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const a = loop[i], b = loop[j];
+    if (a.y > p.y !== b.y > p.y && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) result = !result;
+  }
+  return result;
+}
+function strokesInLoop(ink, loop, strokes) {
+  if (loop.length < 3) return [];
+  const pool = strokes ? [...new Set(strokes)].sort((a, b) => a - b) : ink.map((_, i) => i);
+  return pool.filter((i) => {
+    const points = ink[i] ?? [];
+    return points.length > 0 && points.filter((p) => inside(p, loop)).length * 2 >= points.length;
+  });
+}
+function mountStrokeSelection(container, ink, options) {
+  const doc = container.ownerDocument;
+  const available = ink.flatMap((points, i) => points.length ? [i] : []);
+  const regionOf = /* @__PURE__ */ new Map();
+  options.regions.forEach((region, r) => {
+    for (const s of region) regionOf.set(s, r);
+  });
+  const selected = new Set((options.strokes ?? []).filter((s) => available.includes(s)));
+  let cursor = null;
+  const el = (tag, className, text) => {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (text !== void 0) node.textContent = text;
+    return node;
+  };
+  const root = el("div", "inkcommons-formula-select");
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "Choose the strokes of a formula");
+  const help = el("p", "inkcommons-formula-help", "Draw a loop around the strokes of the formula, or click a stroke. Hold Shift to add to the selection.");
+  const svg = doc.createElementNS(svgNs, "svg");
+  svg.setAttribute("class", "inkcommons-formula-ink");
+  svg.setAttribute("role", "group");
+  svg.setAttribute("tabindex", "0");
+  svg.setAttribute("aria-label", "Drawing. Arrow keys move between strokes, Space selects a stroke, Enter reads the selection.");
+  svg.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Space Enter Escape Control+A");
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const i of available) for (const p of ink[i]) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  const size = Math.max(maxX - minX, maxY - minY, 1), pad = size * 0.05 + 2;
+  if (Number.isFinite(minX)) svg.setAttribute("viewBox", `${minX - pad} ${minY - pad} ${maxX - minX + 2 * pad} ${maxY - minY + 2 * pad}`);
+  const width = size / 120 + 1;
+  const polyline = (points, className, strokeWidth) => {
+    const path = doc.createElementNS(svgNs, "polyline");
+    path.setAttribute("class", className);
+    path.setAttribute("points", (points.length === 1 ? [points[0], points[0]] : points).map((p) => `${p.x},${p.y}`).join(" "));
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    path.setAttribute("stroke-width", String(strokeWidth));
+    return path;
+  };
+  const paths = /* @__PURE__ */ new Map();
+  const hits = doc.createElementNS(svgNs, "g");
+  for (const i of available) {
+    const path = polyline(ink[i], "inkcommons-formula-stroke", width);
+    path.setAttribute("data-trace", String(i));
+    if (regionOf.has(i)) path.classList.add("is-region");
+    paths.set(i, path);
+    svg.append(path);
+    const hit = polyline(ink[i], "inkcommons-formula-target", width * 6);
+    hit.setAttribute("data-trace", String(i));
+    hit.setAttribute("stroke", "transparent");
+    hits.append(hit);
+  }
+  const overlay = doc.createElementNS(svgNs, "g");
+  svg.append(overlay, hits);
+  const hint = el("p", "inkcommons-formula-hint");
+  hint.setAttribute("aria-live", "polite");
+  const stored = el("div", "inkcommons-formula-regions");
+  stored.setAttribute("role", "group");
+  stored.setAttribute("aria-label", "Stored formulas");
+  const actions = el("div", "inkcommons-formula-actions");
+  const status = el("p", "inkcommons-formula-status");
+  status.setAttribute("role", "status");
+  const button = (label, onClick) => {
+    const b = el("button", "inkcommons-action", label);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  options.regions.forEach((region, r) => stored.append(button(`Stored formula ${r + 1}`, () => {
+    selected.clear();
+    for (const s of region) selected.add(s);
+    paint();
+  })));
+  const read = button("Read formula", () => confirm());
+  actions.append(button("Select all", () => {
+    for (const s of available) selected.add(s);
+    paint();
+  }), button("Clear", () => {
+    selected.clear();
+    paint();
+  }), read, button("Cancel", () => settle(null)));
+  root.append(help, svg, hint, ...options.regions.length ? [stored] : [], actions, status);
+  container.append(root);
+  const strokes = () => {
+    const list = available.filter((s) => selected.has(s));
+    const touched = new Set(list.flatMap((s) => regionOf.has(s) ? [regionOf.get(s)] : []));
+    for (const r of touched) {
+      const region = options.regions[r];
+      if (region.length === list.length && region.every((s) => selected.has(s))) return [...region];
+      if (!region.every((s) => selected.has(s))) return null;
+    }
+    return touched.size ? null : list;
+  };
+  const describe = () => {
+    hint.textContent = cursor === null ? "" : `Stroke ${cursor + 1} of ${available.length}${selected.has(available[cursor]) ? ", selected" : ""}`;
+  };
+  const paint = () => {
+    for (const [i, path] of paths) path.classList.toggle("is-selected", selected.has(i));
+    overlay.replaceChildren();
+    if (cursor !== null) {
+      const path = polyline(ink[available[cursor]], "inkcommons-formula-cursor", width * 2.5);
+      overlay.append(path);
+    }
+    const list = strokes();
+    read.disabled = !list?.length;
+    status.textContent = !selected.size ? "No stroke selected." : list ? `${list.length} ${list.length === 1 ? "stroke" : "strokes"} selected.` : "The selection cuts a stored formula. Select all of its strokes or none.";
+    describe();
+  };
+  let resolve;
+  const result = new Promise((r) => {
+    resolve = r;
+  });
+  let settled = false;
+  const settle = (value) => {
+    if (settled) return;
+    settled = true;
+    options.signal.removeEventListener("abort", abort);
+    root.remove();
+    resolve(value);
+  };
+  const abort = () => settle(null);
+  const confirm = () => {
+    const list = strokes();
+    if (list?.length) settle(list);
+  };
+  const toSvg = (event) => {
+    const matrix = svg.getScreenCTM?.();
+    if (!matrix || typeof DOMPoint === "undefined") return null;
+    const p = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    return { x: p.x, y: p.y };
+  };
+  let drag = null;
+  svg.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || drag) return;
+    const p = toSvg(event);
+    drag = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, loop: p ? [p] : [], path: null, moved: false };
+    try {
+      svg.setPointerCapture(event.pointerId);
+    } catch {
+    }
+    event.preventDefault();
+    svg.focus({ preventScroll: true });
+  });
+  svg.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < 6) return;
+    drag.moved = true;
+    const p = toSvg(event);
+    if (!p) return;
+    drag.loop.push(p);
+    drag.path?.remove();
+    drag.path = polyline([...drag.loop, drag.loop[0]], "inkcommons-formula-lasso", width);
+    overlay.append(drag.path);
+  });
+  const end = (event, cancelled2) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const done = drag;
+    drag = null;
+    done.path?.remove();
+    if (cancelled2) return;
+    const add = event.shiftKey || event.ctrlKey || event.metaKey;
+    if (!done.moved) {
+      const node = typeof event.target?.closest === "function" ? event.target.closest("[data-trace]") : null;
+      const trace = node ? Number(node.getAttribute("data-trace")) : NaN;
+      if (available.includes(trace)) {
+        if (selected.has(trace)) selected.delete(trace);
+        else selected.add(trace);
+      } else if (!add) selected.clear();
+    } else {
+      const picked = strokesInLoop(ink, done.loop, available);
+      if (!add) selected.clear();
+      for (const s of picked) selected.add(s);
+    }
+    paint();
+  };
+  svg.addEventListener("pointerup", (event) => end(event, false));
+  svg.addEventListener("pointercancel", (event) => end(event, true));
+  svg.addEventListener("keydown", (event) => {
+    const last = available.length - 1;
+    const move = (next) => {
+      cursor = Math.max(0, Math.min(last, next));
+      paint();
+    };
+    if (!available.length) return;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") move(cursor === null ? 0 : cursor + 1);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") move(cursor === null ? last : cursor - 1);
+    else if (event.key === "Home") move(0);
+    else if (event.key === "End") move(last);
+    else if (event.key === " " && cursor !== null) {
+      const s = available[cursor];
+      if (selected.has(s)) selected.delete(s);
+      else selected.add(s);
+      paint();
+    } else if ((event.key === "a" || event.key === "A") && (event.ctrlKey || event.metaKey)) {
+      for (const s of available) selected.add(s);
+      paint();
+    } else if (event.key === "Enter") confirm();
+    else if (event.key === "Escape") settle(null);
+    else return;
+    event.preventDefault();
+  });
+  svg.addEventListener("blur", () => {
+    cursor = null;
+    paint();
+  });
+  if (options.signal.aborted) settle(null);
+  else {
+    options.signal.addEventListener("abort", abort, { once: true });
+    paint();
+  }
+  return result;
+}
 
-// src/formula/latex.ts
+// src/formula/session.ts
+import { mathVocabularyLabels as mathVocabularyLabels2, updateMathRegions } from "@inkcommons/core";
+
+// src/formula/layout.ts
 var MAX_DEPTH = 32;
 var LIMITS = /* @__PURE__ */ new Set(["\\sum", "\\prod", "\\lim"]);
 var INTEGRALS = /* @__PURE__ */ new Set(["\\int", "\\iint"]);
 var DECORATED_BY = { "\\overrightarrow": "Below", "\\overleftarrow": "Below", "\\overline": "Below", "\\underline": "Above" };
 var Invalid = class extends Error {
 };
-function canonicalLatex(labels, relations) {
+function layoutTree(labels, relations) {
   try {
-    return write(tree(labels, relations));
+    return tree(labels, relations);
   } catch (error) {
     if (error instanceof Invalid) return null;
     throw error;
@@ -281,27 +518,27 @@ function tree(labels, relations) {
     }
     return nodes;
   };
-  const node = (symbol, depth) => {
-    const c = children[symbol], label = labels[symbol];
+  const node = (index, depth) => {
+    const c = children[index], label = labels[index];
     const sub = (slot) => slot === void 0 ? void 0 : row(slot, depth + 1);
     if (label === "-" && (c.Above !== void 0 || c.Below !== void 0)) {
       if (c.Above === void 0 || c.Below === void 0 || c.Sup !== void 0 || c.Sub !== void 0 || c.Inside !== void 0) throw new Invalid();
-      return { kind: "fraction", numerator: row(c.Above, depth + 1), denominator: row(c.Below, depth + 1) };
+      return { kind: "fraction", index, numerator: row(c.Above, depth + 1), denominator: row(c.Below, depth + 1) };
     }
     if (label === "\\sqrt") {
       if (c.Below !== void 0 || c.Inside === void 0) throw new Invalid();
-      return { kind: "root", index: sub(c.Above), radicand: row(c.Inside, depth + 1), scripts: { sub: sub(c.Sub), sup: sub(c.Sup) } };
+      return { kind: "root", index, root: sub(c.Above), radicand: row(c.Inside, depth + 1), scripts: { sub: sub(c.Sub), sup: sub(c.Sup) } };
     }
     const body = DECORATED_BY[label];
     if (body) {
       for (const slot of ["Above", "Below", "Inside"]) if (slot !== body && c[slot] !== void 0) throw new Invalid();
       if (c[body] === void 0) throw new Invalid();
-      return { kind: "decorated", decoration: label, body: row(c[body], depth + 1), scripts: { sub: sub(c.Sub), sup: sub(c.Sup) } };
+      return { kind: "decorated", index, decoration: label, body: row(c[body], depth + 1), scripts: { sub: sub(c.Sub), sup: sub(c.Sup) } };
     }
     if (c.Inside !== void 0) throw new Invalid();
     if (!LIMITS.has(label) && !INTEGRALS.has(label) && (c.Above !== void 0 || c.Below !== void 0)) throw new Invalid();
     if (c.Sub !== void 0 && c.Below !== void 0 || c.Sup !== void 0 && c.Above !== void 0) throw new Invalid();
-    return { kind: "symbol", label, scripts: { sub: sub(c.Sub ?? c.Below), sup: sub(c.Sup ?? c.Above) } };
+    return { kind: "symbol", index, label, scripts: { sub: sub(c.Sub ?? c.Below), sup: sub(c.Sup ?? c.Above) } };
   };
   const result = row(roots[0], 0);
   if (seen.size !== n) throw new Invalid();
@@ -309,7 +546,13 @@ function tree(labels, relations) {
 }
 function count(row) {
   const scripts = (s) => (s.sub ? count(s.sub) : 0) + (s.sup ? count(s.sup) : 0);
-  return row.reduce((total, node) => total + 1 + (node.kind === "symbol" ? scripts(node.scripts) : node.kind === "fraction" ? count(node.numerator) + count(node.denominator) : node.kind === "root" ? (node.index ? count(node.index) : 0) + count(node.radicand) + scripts(node.scripts) : count(node.body) + scripts(node.scripts)), 0);
+  return row.reduce((total, node) => total + 1 + (node.kind === "symbol" ? scripts(node.scripts) : node.kind === "fraction" ? count(node.numerator) + count(node.denominator) : node.kind === "root" ? (node.root ? count(node.root) : 0) + count(node.radicand) + scripts(node.scripts) : count(node.body) + scripts(node.scripts)), 0);
+}
+
+// src/formula/latex.ts
+function canonicalLatex(labels, relations) {
+  const tree2 = layoutTree(labels, relations);
+  return tree2 && write(tree2);
 }
 function write(row) {
   const out = [];
@@ -339,9 +582,9 @@ function write(row) {
         group(node.denominator);
       } else if (node.kind === "root") {
         out.push("\\sqrt");
-        if (node.index) {
+        if (node.root) {
           out.push("[");
-          for (const part of node.index) {
+          for (const part of node.root) {
             const bracket = part.kind === "symbol" && part.label === "]";
             if (bracket) out.push("{");
             rowTokens([part]);
@@ -362,8 +605,75 @@ function write(row) {
   return out.join(" ");
 }
 
+// src/formula/mathml.ts
+import { mathVocabularyLabels, MATH_VOCABULARY_V2 } from "@inkcommons/core";
+var MATHML_NAMESPACE = "http://www.w3.org/1998/Math/MathML";
+var pairs = (list) => {
+  const words = list.split(" ");
+  return words.flatMap((w, i) => i % 2 ? [] : [[w, words[i + 1]]]);
+};
+var GREEK = pairs("\\alpha \u03B1 \\beta \u03B2 \\gamma \u03B3 \\delta \u03B4 \\epsilon \u03B5 \\theta \u03B8 \\lambda \u03BB \\mu \u03BC \\pi \u03C0 \\rho \u03C1 \\sigma \u03C3 \\tau \u03C4 \\phi \u03C6 \\omega \u03C9 \\Delta \u0394 \\Sigma \u03A3 \\Pi \u03A0 \\Omega \u03A9 \\zeta \u03B6 \\eta \u03B7 \\iota \u03B9 \\kappa \u03BA \\nu \u03BD \\xi \u03BE \\upsilon \u03C5 \\chi \u03C7 \\psi \u03C8 \\vartheta \u03D1 \\varpi \u03D6 \\varrho \u03F1 \\varsigma \u03C2 \\Gamma \u0393 \\Theta \u0398 \\Lambda \u039B \\Xi \u039E \\Upsilon \u03A5 \\Phi \u03A6 \\Psi \u03A8");
+var SETS = pairs("\\mathbb{N} \u2115 \\mathbb{Z} \u2124 \\mathbb{D} \u{1D53B} \\mathbb{Q} \u211A \\mathbb{R} \u211D \\mathbb{C} \u2102");
+var OTHER = pairs("- \u2212 \\pm \xB1 \\times \xD7 \\div \xF7 \\cdot \xB7 ' \u2032 \\neq \u2260 \\leq \u2264 \\geq \u2265 \\approx \u2248 \\to \u2192 \\{ { \\} } \\sqrt \u221A \\sum \u2211 \\prod \u220F \\int \u222B \\lim lim \\infty \u221E \\overrightarrow \u2192 \\overleftarrow \u2190 \\lVert \u2016 \\rVert \u2016 \\wedge \u2227 \\perp \u22A5 \\imath \u0131 \\jmath \u0237 \\Rightarrow \u21D2 \\Leftarrow \u21D0 \\Leftrightarrow \u21D4 \\leftarrow \u2190 \\leftrightarrow \u2194 \\exists \u2203 \\nexists \u2204 \\forall \u2200 \\neg \xAC \\in \u2208 \\notin \u2209 \\ni \u220B \\not\\ni \u220C \\cup \u222A \\cap \u2229 \\subset \u2282 \\subseteq \u2286 \\complement \u2201 \\overline \u203E \\underline _ \\partial \u2202 \\iint \u222C \\ell \u2113");
+var FUNCTIONS = ["\\sin", "\\cos", "\\tan", "\\log", "\\ln", "\\exp", "\\arcsin", "\\arccos", "\\arctan", "\\arg"];
+var TEXT = new Map([...GREEK, ...SETS, ...OTHER, ...FUNCTIONS.map((f) => [f, f.slice(1)])]);
+var IDENTIFIERS = new Set([...GREEK, ...SETS].map(([label]) => label).concat(FUNCTIONS, ["\\imath", "\\jmath", "\\ell", "\\lim", "\\infty", "\\partial"]));
+var known;
+var Invalid2 = class extends Error {
+};
+function canonicalMathml(labels, relations) {
+  const tree2 = layoutTree(labels, relations);
+  if (!tree2) return null;
+  try {
+    return `<math xmlns="${MATHML_NAMESPACE}">${write2(tree2)}</math>`;
+  } catch (error) {
+    if (error instanceof Invalid2) return null;
+    throw error;
+  }
+}
+function write2(tree2) {
+  let next = 0;
+  const take = (node2) => {
+    if (node2.index !== next) throw new Invalid2();
+    return next++;
+  };
+  const elements = (row) => row.map(node).join("");
+  const argument = (row) => row.length === 1 ? node(row[0]) : `<mrow>${elements(row)}</mrow>`;
+  const attach = (base, scripts, limits) => {
+    const sub = scripts.sub && argument(scripts.sub), sup = scripts.sup && argument(scripts.sup);
+    const tag = sub && sup ? limits ? "munderover" : "msubsup" : sub ? limits ? "munder" : "msub" : sup ? limits ? "mover" : "msup" : "";
+    return tag ? `<${tag}>${base}${sub ?? ""}${sup ?? ""}</${tag}>` : base;
+  };
+  function node(n) {
+    if (n.kind === "symbol") {
+      const base = token(n.label, take(n));
+      return attach(base, n.scripts, LIMITS.has(n.label));
+    }
+    const index = take(n);
+    if (n.kind === "fraction") {
+      const numerator = argument(n.numerator);
+      return `<mfrac data-symbol="${index}">${numerator}${argument(n.denominator)}</mfrac>`;
+    }
+    if (n.kind === "root") {
+      if (!n.root) return attach(`<msqrt data-symbol="${index}">${elements(n.radicand)}</msqrt>`, n.scripts, false);
+      const root = argument(n.root);
+      return attach(`<mroot data-symbol="${index}">${argument(n.radicand)}${root}</mroot>`, n.scripts, false);
+    }
+    const mark = token(n.decoration, index), body = argument(n.body);
+    return attach(n.decoration === "\\underline" ? `<munder accentunder="true">${body}${mark}</munder>` : `<mover accent="true">${body}${mark}</mover>`, n.scripts, false);
+  }
+  return elements(tree2);
+}
+function token(label, index) {
+  known ??= new Set(mathVocabularyLabels(MATH_VOCABULARY_V2));
+  if (!known.has(label)) throw new Invalid2();
+  const element = /^[0-9]$/.test(label) ? "mn" : /^[A-Za-z]$/.test(label) || IDENTIFIERS.has(label) ? "mi" : "mo";
+  const text = (TEXT.get(label) ?? label).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return `<${element} data-symbol="${index}">${text}</${element}>`;
+}
+
 // src/formula/preview.ts
-var svgNs = "http://www.w3.org/2000/svg";
+var svgNs2 = "http://www.w3.org/2000/svg";
 function mountFormulaPreview(session, host, ink, container, options = {}) {
   const doc = container.ownerDocument;
   const controller = new AbortController();
@@ -378,10 +688,12 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
   };
   const root = el("div", "inkcommons-formula");
   container.append(root);
-  const svg = doc.createElementNS(svgNs, "svg");
+  const svg = doc.createElementNS(svgNs2, "svg");
   svg.setAttribute("class", "inkcommons-formula-ink");
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Handwritten formula");
+  svg.setAttribute("role", "group");
+  svg.setAttribute("tabindex", "0");
+  svg.setAttribute("aria-label", "Handwritten formula. Arrow keys move between strokes, Enter selects the symbol of a stroke.");
+  svg.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space Escape");
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const trace of session.strokes) for (const p of ink[trace] ?? []) {
     minX = Math.min(minX, p.x);
@@ -395,7 +707,7 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
   const line = (trace, start, end, className) => {
     const points = (ink[trace] ?? []).slice(start, end);
     if (!points.length) return null;
-    const path = doc.createElementNS(svgNs, "polyline");
+    const path = doc.createElementNS(svgNs2, "polyline");
     path.setAttribute("class", className);
     path.setAttribute("data-trace", String(trace));
     path.setAttribute("points", (points.length === 1 ? [points[0], points[0]] : points).map((p) => `${p.x},${p.y}`).join(" "));
@@ -409,9 +721,14 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
     const path = line(trace, 0, Infinity, "inkcommons-formula-stroke");
     if (path) svg.append(path);
   }
-  const overlay = doc.createElementNS(svgNs, "g");
+  const overlay = doc.createElementNS(svgNs2, "g");
   svg.append(overlay);
-  root.append(svg);
+  const targets = doc.createElementNS(svgNs2, "g");
+  targets.setAttribute("class", "inkcommons-formula-targets");
+  svg.append(targets);
+  const hint = el("p", "inkcommons-formula-hint");
+  hint.setAttribute("aria-live", "polite");
+  root.append(svg, hint);
   const rendering = el("div", "inkcommons-formula-rendering");
   rendering.setAttribute("aria-live", "polite");
   const candidates = el("div", "inkcommons-formula-candidates");
@@ -426,16 +743,56 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
   status.setAttribute("role", "status");
   root.append(rendering, candidates, symbols, alternatives, actions, status);
   let focused = null;
+  let hovered = [];
+  let cursor = null;
   let renderToken = 0;
   let firstRender;
   const ready = new Promise((resolve) => {
     firstRender = resolve;
   });
-  const highlight = (ranges, className) => {
+  const highlight = (ranges, className, into = overlay) => {
     for (const r of ranges) {
       const path = line(r.trace, r.start, r.end, className);
+      if (path) into.append(path);
+    }
+  };
+  const owners = (trace) => session.reading().symbols.filter((s) => s.ink.some((r) => r.trace === trace)).map((s) => s.index);
+  const symbolAt = (target, scope) => {
+    const node = target && typeof target.closest === "function" ? target.closest("[data-symbol]") : null;
+    if (!node || !scope.contains(node)) return null;
+    const value = node.getAttribute("data-symbol") ?? "";
+    const index = /^\d+$/.test(value) ? Number(value) : -1;
+    return session.reading().symbols[index] ? index : null;
+  };
+  const one = (index) => index === null ? [] : [index];
+  const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const paint = () => {
+    if (controller.signal.aborted) return;
+    const reading = session.reading();
+    overlay.replaceChildren();
+    highlight(reading.unassigned, "inkcommons-formula-unassigned");
+    for (const index of hovered) if (index !== focused && reading.symbols[index]) highlight(reading.symbols[index].ink, "inkcommons-formula-hover");
+    if (focused !== null && reading.symbols[focused]) highlight(reading.symbols[focused].ink, "inkcommons-formula-highlight");
+    const trace = cursor === null ? void 0 : session.strokes[cursor];
+    if (trace !== void 0) {
+      const path = line(trace, 0, Infinity, "inkcommons-formula-cursor");
       if (path) overlay.append(path);
     }
+    for (const b of symbols.querySelectorAll("button")) b.classList.toggle("is-linked", hovered.includes(Number(b.getAttribute("data-symbol"))));
+    for (const node of rendering.querySelectorAll("[data-symbol]")) {
+      const index = symbolAt(node, rendering);
+      node.classList.toggle("inkcommons-formula-linked", index !== null && (index === focused || hovered.includes(index)));
+    }
+  };
+  const hover = (next) => {
+    if (!sameList(next, hovered)) {
+      hovered = next;
+      paint();
+    }
+  };
+  const choose = (index) => {
+    focused = index !== null && focused === index ? null : index;
+    draw();
   };
   const button = (label, title, onClick) => {
     const b = el("button", "inkcommons-action", label);
@@ -450,7 +807,7 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
     rendering.replaceChildren(code);
   };
   const render2 = async () => {
-    const token = ++renderToken;
+    const token2 = ++renderToken;
     const reading = session.reading();
     let used = "latex";
     const renderer = host.formula?.renderFormula;
@@ -458,13 +815,14 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
     else {
       try {
         const out = await renderer({ latex: reading.latex, ...reading.mathml ? { mathml: reading.mathml } : {}, document: doc }, { signal: controller.signal });
-        if (token !== renderToken || controller.signal.aborted) return;
+        if (token2 !== renderToken || controller.signal.aborted) return;
         if (out.status === "rendered") {
           rendering.replaceChildren(out.element);
           used = "host";
+          paint();
         } else fallback(reading.latex);
       } catch {
-        if (token !== renderToken || controller.signal.aborted) return;
+        if (token2 !== renderToken || controller.signal.aborted) return;
         fallback(reading.latex);
       }
     }
@@ -473,9 +831,17 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
   const draw = () => {
     if (controller.signal.aborted) return;
     const reading = session.reading();
-    overlay.replaceChildren();
-    highlight(reading.unassigned, "inkcommons-formula-unassigned");
-    if (focused !== null && reading.symbols[focused]) highlight(reading.symbols[focused].ink, "inkcommons-formula-highlight");
+    const active = doc.activeElement, again = active && symbols.contains(active) ? active.getAttribute("data-symbol") : null;
+    targets.replaceChildren();
+    for (const symbol of reading.symbols) {
+      const before = targets.childElementCount;
+      highlight(symbol.ink, "inkcommons-formula-target", targets);
+      for (const path of [...targets.children].slice(before)) {
+        path.setAttribute("data-symbol", String(symbol.index));
+        path.setAttribute("stroke", "transparent");
+        path.setAttribute("stroke-width", String(Number(width) * 5));
+      }
+    }
     candidates.replaceChildren();
     if (reading.candidates > 1) {
       const select = el("select");
@@ -493,11 +859,9 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
       candidates.append(select);
     }
     symbols.replaceChildren(...reading.symbols.map((symbol) => {
-      const b = button(symbol.label, `Symbol ${symbol.index + 1}: ${symbol.label}${symbol.corrected ? ` (read as ${symbol.original})` : ""}`, () => {
-        focused = focused === symbol.index ? null : symbol.index;
-        draw();
-      });
+      const b = button(symbol.label, `Symbol ${symbol.index + 1}: ${symbol.label}${symbol.corrected ? ` (read as ${symbol.original})` : ""}`, () => choose(symbol.index));
       b.setAttribute("aria-pressed", String(focused === symbol.index));
+      b.setAttribute("data-symbol", String(symbol.index));
       if (symbol.corrected) b.classList.add("is-corrected");
       return b;
     }));
@@ -538,8 +902,64 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
       actions.append(edit);
     }
     if (session.closed && !status.textContent) status.textContent = "This reading is no longer current.";
+    if (again !== null) symbols.querySelector(`button[data-symbol="${again}"]`)?.focus();
+    paint();
   };
+  svg.addEventListener("pointerover", (event) => hover(one(symbolAt(event.target, targets))));
+  svg.addEventListener("pointerleave", () => hover(cursor === null ? [] : owners(session.strokes[cursor])));
+  svg.addEventListener("click", (event) => {
+    const index = symbolAt(event.target, targets);
+    if (index !== null) choose(index);
+  });
+  const describe = () => {
+    if (cursor === null) {
+      hint.textContent = "";
+      return;
+    }
+    const reading = session.reading(), own = owners(session.strokes[cursor]);
+    hint.textContent = `Stroke ${cursor + 1} of ${session.strokes.length}: ${own.length ? own.map((i) => reading.symbols[i].label).join(", ") : "not part of a symbol"}`;
+  };
+  svg.addEventListener("keydown", (event) => {
+    const last = session.strokes.length - 1;
+    const move = (next) => {
+      cursor = Math.max(0, Math.min(last, next));
+      hovered = owners(session.strokes[cursor]);
+      describe();
+      paint();
+    };
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") move(cursor === null ? 0 : cursor + 1);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") move(cursor === null ? last : cursor - 1);
+    else if (event.key === "Home") move(0);
+    else if (event.key === "End") move(last);
+    else if ((event.key === "Enter" || event.key === " ") && cursor !== null) {
+      const own = owners(session.strokes[cursor]);
+      if (own.length) choose(own[0]);
+    } else if (event.key === "Escape" && cursor !== null) {
+      cursor = null;
+      hovered = [];
+      describe();
+      paint();
+    } else return;
+    event.preventDefault();
+  });
+  svg.addEventListener("blur", () => {
+    cursor = null;
+    hovered = [];
+    describe();
+    paint();
+  });
+  const renderedHover = (event) => hover(one(symbolAt(event.target, rendering)));
+  rendering.addEventListener("pointerover", renderedHover);
+  rendering.addEventListener("focusin", renderedHover);
+  rendering.addEventListener("pointerleave", () => hover([]));
+  rendering.addEventListener("focusout", () => hover([]));
+  rendering.addEventListener("click", (event) => {
+    const index = symbolAt(event.target, rendering);
+    if (index !== null) choose(index);
+  });
   const unsubscribe = session.subscribe(() => {
+    hovered = [];
+    describe();
     draw();
     void render2();
   });
@@ -562,7 +982,7 @@ function mountFormulaPreview(session, host, ink, container, options = {}) {
 var textError = (error) => error instanceof Error ? error.message : String(error);
 function createFormulaSession(deps) {
   const { result, strokes, handoffs } = deps;
-  const labels = mathVocabularyLabels(result.vocabulary) ?? [];
+  const labels = mathVocabularyLabels2(result.vocabulary) ?? [];
   const listeners = /* @__PURE__ */ new Set();
   const history = [];
   let state = { candidate: 0, corrections: /* @__PURE__ */ new Map() };
@@ -604,24 +1024,39 @@ function createFormulaSession(deps) {
     if (!rebuilds(s.candidate)) return null;
     return canonicalLatex(candidate.symbols.map((x, i) => s.corrections.get(i) ?? x.label), candidate.relations);
   };
+  const mathmlRebuilds = (index) => {
+    const candidate = result.candidates[index];
+    return canonicalMathml(candidate.symbols.map((x) => x.label), candidate.relations) === candidate.mathml;
+  };
+  const mathmlOf = (s) => {
+    const candidate = result.candidates[s.candidate];
+    if (!s.corrections.size) return candidate.mathml;
+    if (!mathmlRebuilds(s.candidate)) return void 0;
+    return canonicalMathml(candidate.symbols.map((x, i) => s.corrections.get(i) ?? x.label), candidate.relations) ?? void 0;
+  };
   const ink = (ranges) => Object.freeze(ranges.map((r) => Object.freeze({ trace: strokes[r.stroke], start: r.start, end: r.end })));
+  let cached = null;
   const reading = () => {
-    const candidate = result.candidates[state.candidate];
-    const corrected = state.corrections.size > 0;
+    if (cached?.state !== state) cached = { state, reading: build(state) };
+    return cached.reading;
+  };
+  const build = (state2) => {
+    const candidate = result.candidates[state2.candidate];
+    const corrected = state2.corrections.size > 0, mathml = mathmlOf(state2);
     return Object.freeze({
-      candidate: state.candidate,
+      candidate: state2.candidate,
       candidates: result.candidates.length,
-      latex: latexOf(state),
+      latex: latexOf(state2),
       corrected,
-      ...corrected ? {} : { mathml: candidate.mathml },
+      ...mathml === void 0 ? {} : { mathml },
       symbols: Object.freeze(candidate.symbols.map((symbol, index) => Object.freeze({
         index,
-        label: state.corrections.get(index) ?? symbol.label,
+        label: state2.corrections.get(index) ?? symbol.label,
         original: symbol.label,
         score: symbol.score,
         alternatives: symbol.alternatives,
         ink: ink(symbol.ink),
-        corrected: state.corrections.has(index)
+        corrected: state2.corrections.has(index)
       }))),
       unassigned: ink(candidate.unassigned)
     });
@@ -962,7 +1397,7 @@ var ReplayControls = class {
 
 // src/surface.ts
 import { pictureSvg } from "@inkcommons/core/editor/host";
-var svgNs2 = "http://www.w3.org/2000/svg";
+var svgNs3 = "http://www.w3.org/2000/svg";
 function previewBounds(drawing, options = {}) {
   const original = { x: drawing.originX ?? 0, y: drawing.originY ?? 0, width: drawing.width, height: drawing.height };
   if (!options.crop) return original;
@@ -987,7 +1422,7 @@ function previewBounds(drawing, options = {}) {
   return { x: (minX + maxX - width) / 2, y: (minY + maxY - height) / 2, width, height };
 }
 function surface(drawing, options = {}, owner = document) {
-  const svg = owner.createElementNS(svgNs2, "svg");
+  const svg = owner.createElementNS(svgNs3, "svg");
   const bounds = previewBounds(drawing, options);
   svg.setAttribute("viewBox", `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`);
   svg.setAttribute("width", String(bounds.width));
@@ -1004,7 +1439,7 @@ function render(svg, drawing) {
   const picture = new Parser().parseFromString(pictureSvg(drawing), "image/svg+xml");
   for (const child of Array.from(picture.documentElement.children)) svg.appendChild(owner.importNode(child, true));
   for (const stroke of drawing.shapes.filter((s) => s.points.length === 1)) {
-    const circle = owner.createElementNS(svgNs2, "circle");
+    const circle = owner.createElementNS(svgNs3, "circle");
     circle.setAttribute("cx", String(stroke.points[0][0]));
     circle.setAttribute("cy", String(stroke.points[0][1]));
     circle.setAttribute("r", String((stroke.width ?? 2.5) / 2));
@@ -1157,6 +1592,15 @@ function deepFreeze(value) {
     for (const v of Object.values(value)) deepFreeze(v);
   }
   return value;
+}
+function strokesRevision(source, strokes) {
+  const find = (text) => readMathAnnotation(text).regions.find((r) => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
+  try {
+    const region = find(source) ?? find(updateMathRegions2(source, [{ strokes, result: null }]));
+    return region ? `${strokes.join(" ")}#${region.digest}` : null;
+  } catch {
+    return null;
+  }
 }
 function createInkCommonsPlugin(host, options = {}) {
   let disposed = false;
@@ -1444,6 +1888,7 @@ function createInkCommonsPlugin(host, options = {}) {
       if (!strokes.length || new Set(strokes).size !== strokes.length || strokes.some((s) => !Number.isInteger(s) || s < 0 || s >= ink.length || !ink[s].length)) {
         return { status: "unsupported", reason: "strokes" };
       }
+      if (op.revision !== void 0 && strokesRevision(source, strokes) !== op.revision) return { status: "stale", reason: "selection" };
       const annotation = readMathAnnotation(source, { vocabularies });
       if (annotation.status === "unsupported" || annotation.status === "invalid") return { status: "unsupported", reason: "annotation" };
       const stored = annotation.regions.find((r) => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
@@ -1515,12 +1960,45 @@ function createInkCommonsPlugin(host, options = {}) {
       lease.done();
     }
   };
+  const selectFormulaStrokes = async (container, context, occurrence, op = {}) => {
+    const formula = host.formula;
+    if (!formula || !host.readAttachment) return { status: "unsupported", reason: "capability" };
+    const lease = acquire(op.signal), call = { signal: lease.signal };
+    try {
+      const invalid = await validate(context, call);
+      if (invalid) return invalid;
+      const input = await read(context, occurrence, call);
+      if (input.status !== "read") return input;
+      if (call.signal.aborted) return cancelled();
+      try {
+        safeSource(input.content);
+      } catch (error) {
+        return failed(error);
+      }
+      if (drawingFormat2(input.content) !== "inkml") return { status: "unsupported", reason: "format" };
+      let ink;
+      try {
+        ink = readRecognitionInk(input.content);
+      } catch {
+        return { status: "unsupported", reason: "format" };
+      }
+      const annotation = readMathAnnotation(input.content, { vocabularies: formula.vocabularies ?? MATH_VOCABULARIES });
+      if (annotation.status === "unsupported" || annotation.status === "invalid") return { status: "unsupported", reason: "annotation" };
+      const strokes = await mountStrokeSelection(container, ink, { regions: annotation.regions.map((r) => r.strokes), strokes: op.strokes, signal: call.signal });
+      if (!strokes || call.signal.aborted) return cancelled();
+      const revision = strokesRevision(input.content, strokes);
+      return revision === null ? failed("The selected strokes cannot form a formula region.") : { status: "selected", strokes: Object.freeze(strokes), revision };
+    } finally {
+      lease.done();
+    }
+  };
   const api = {
     create,
     edit,
     remove,
     flatten: flatten2,
     readFormula,
+    selectFormulaStrokes,
     mountPreview(container, context, occurrence, op = {}) {
       if (disposed) return { ready: Promise.resolve({ status: "cancelled" }), dispose() {
       } };
@@ -1558,12 +2036,14 @@ export {
   MATH_PREVIEW_M8_17B,
   ReplayControls,
   canonicalLatex,
+  canonicalMathml,
   createInkCommonsPlugin,
   formulaArtifacts,
   makeTimeline,
   previewBounds,
   render,
   requireSafeSvg,
+  strokesInLoop,
   surface,
   visibleDrawing
 };

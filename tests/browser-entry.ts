@@ -32,6 +32,15 @@ const formulaHost: any = {
 };
 const formulaRuntime = async () => ({ recognize: async () => ({
   kind: 'math', version: 1, vocabulary: 'inkcommons-math/1', partial: false, model: { id: 'test-model', version: '1' },
-  candidates: [{ score: 0.9, symbols: [symbol('1', [0], ['l']), symbol('+', [1, 2]), symbol('1', [3], ['7'])], relations: [{ parent: 0, child: 1, relation: 'Right' }, { parent: 1, child: 2, relation: 'Right' }], latex: '1 + 1', mathml: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mn>1</mn></math>', unassigned: [] }],
+  candidates: [{ score: 0.9, symbols: [symbol('1', [0], ['l']), symbol('+', [1, 2]), symbol('1', [3], ['7'])], relations: [{ parent: 0, child: 1, relation: 'Right' }, { parent: 1, child: 2, relation: 'Right' }], latex: '1 + 1', mathml: '<math xmlns="http://www.w3.org/1998/Math/MathML"><mn data-symbol="0">1</mn><mo data-symbol="1">+</mo><mn data-symbol="2">1</mn></math>', unassigned: [] }],
 }) });
-(window as any).inkTest.formula = { plugin: createInkCommonsPlugin(formulaHost, { formulaRuntime }), context };
+// The browser renders the MathML natively, keeping its data-symbol attributes.
+const renderFormula = async (input: { latex: string; mathml?: string; document: Document }) => {
+  if (!input.mathml) return { status: 'failed' };
+  const parsed = new DOMParser().parseFromString(input.mathml, 'application/xml').documentElement;
+  return { status: 'rendered', element: input.document.importNode(parsed, true) };
+};
+(window as any).inkTest.formula = {
+  plugin: createInkCommonsPlugin(formulaHost, { formulaRuntime }), context,
+  rendered: createInkCommonsPlugin({ ...formulaHost, formula: { ...formulaHost.formula, renderFormula } }, { formulaRuntime }),
+};

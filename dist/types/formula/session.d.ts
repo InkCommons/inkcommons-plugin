@@ -22,7 +22,12 @@ export interface FormulaReading {
     readonly candidate: number;
     readonly candidates: number;
     readonly latex: string;
-    /** The recogniser's MathML, only for an uncorrected candidate. */
+    /**
+     * Presentation MathML with `data-symbol` attributes: the recogniser's for an uncorrected
+     * candidate, rebuilt as the recogniser writes it after a correction. Absent when the candidate's
+     * own MathML does not rebuild from its graph, or when the corrected symbols would no longer be
+     * numbered in reading order.
+     */
     readonly mathml?: string;
     readonly corrected: boolean;
     readonly symbols: readonly FormulaReadingSymbol[];

@@ -89,7 +89,13 @@ export interface FormulaHost {
   readonly vocabularies?: readonly string[];
   /** Bytes of a pinned file from the host's store, or null when it has none (offline or not downloaded). The plugin checks the digest. */
   readArtifact(artifact: FormulaArtifact, options: CallOptions): Promise<Uint8Array | ArrayBuffer | null>;
-  /** Render LaTeX (and MathML when available) in `document`, the window that shows the preview. Without it, the preview shows the LaTeX. */
+  /**
+   * Render LaTeX (and MathML when available, corrected readings included) in `document`, the window
+   * that shows the preview. Without it, the preview shows the LaTeX. A rendering that keeps the
+   * `data-symbol` attributes of the MathML opts in to linking: hovering or clicking a rendered
+   * symbol highlights its strokes, and the symbol pointed at in the ink gets the
+   * `inkcommons-formula-linked` class.
+   */
   renderFormula?(input: { latex: string; mathml?: string; document: Document }, options: CallOptions): Promise<FormulaRendering>;
   /** Open the host equation editor on a hand-off. Dismissing it, or losing focus without confirming, is `cancelled`. */
   editFormula?(context: InkContext, handoff: FormulaHandoff, options: CallOptions): Promise<{ status: 'confirmed'; latex: string } | { status: 'cancelled' }>;
@@ -112,7 +118,18 @@ export type FormulaUnavailable = { status: 'unavailable'; reason: 'missing' | 'd
 export type FormulaReadResult =
   | { status: 'ready'; session: FormulaSession }
   | { status: 'unsupported'; reason: 'capability' | 'format' | 'vocabulary' | 'annotation' | 'strokes' | 'layout' }
+  /** The traces given with a selection `revision` changed since the selection: choose the strokes again. */
+  | { status: 'stale'; reason: 'selection' }
   | FormulaUnavailable
+  | DefiniteFailure;
+/**
+ * Strokes the writer chose with `selectFormulaStrokes`, to pass to `readFormula` as `strokes`
+ * with `revision`, an opaque string that lets `readFormula` refuse them once those traces changed.
+ * `unsupported` reasons are those of `readFormula`.
+ */
+export type FormulaStrokeSelection =
+  | { status: 'selected'; strokes: readonly number[]; revision: string }
+  | { status: 'unsupported'; reason: 'capability' | 'format' | 'annotation' }
   | DefiniteFailure;
 /**
  * `stale`: the reading no longer matches the note, the drawing or the session and was dropped

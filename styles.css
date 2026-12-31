@@ -17,3 +17,20 @@
 .inkcommons-formula button{cursor:pointer;min-width:30px;min-height:30px}
 .inkcommons-formula button[aria-pressed="true"]{outline:2px solid Highlight}
 .inkcommons-formula button.is-corrected{font-style:italic}
+.inkcommons-formula .inkcommons-formula-ink:focus-visible,.inkcommons-formula-select .inkcommons-formula-ink:focus-visible{outline:2px solid Highlight;outline-offset:2px}
+.inkcommons-formula .inkcommons-formula-target,.inkcommons-formula-select .inkcommons-formula-target{pointer-events:stroke;cursor:pointer}
+.inkcommons-formula .inkcommons-formula-hover{stroke:Highlight;stroke-opacity:.45}
+.inkcommons-formula .inkcommons-formula-cursor,.inkcommons-formula-select .inkcommons-formula-cursor{stroke:Highlight;stroke-opacity:.35;pointer-events:none}
+.inkcommons-formula button.is-linked{outline:2px dashed Highlight}
+.inkcommons-formula .inkcommons-formula-rendering [data-symbol]{cursor:pointer}
+.inkcommons-formula .inkcommons-formula-rendering .inkcommons-formula-linked{background:Highlight;color:HighlightText}
+.inkcommons-formula-hint,.inkcommons-formula-help{flex:0 0 100%;margin:0;min-height:1.2em}
+.inkcommons-formula-select{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .5rem}
+.inkcommons-formula-select .inkcommons-formula-ink{flex:0 0 100%;display:block;width:100%;max-width:800px;max-height:360px;background:white;color:black;touch-action:none;user-select:none}
+.inkcommons-formula-select .inkcommons-formula-stroke{stroke:currentColor;pointer-events:none}
+.inkcommons-formula-select .inkcommons-formula-stroke.is-region{stroke-dasharray:3 2}
+.inkcommons-formula-select .inkcommons-formula-stroke.is-selected{stroke:Highlight}
+.inkcommons-formula-select .inkcommons-formula-lasso{stroke:Highlight;stroke-dasharray:4 3;pointer-events:none}
+.inkcommons-formula-select .inkcommons-formula-regions,.inkcommons-formula-select .inkcommons-formula-actions{display:flex;flex-wrap:wrap;gap:.25rem}
+.inkcommons-formula-select .inkcommons-formula-status{flex:0 0 100%;margin:0}
+.inkcommons-formula-select button{cursor:pointer;min-height:30px}

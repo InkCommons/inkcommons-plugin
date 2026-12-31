@@ -1,6 +1,7 @@
 import { mathVocabularyLabels, updateMathRegions, type FormulaDocument, type FormulaHandoffs, type MathAlternative, type MathResult, type RecognitionInk } from '@inkcommons/core';
 import type { Attachment, CallOptions, DefiniteFailure, FormulaEditResult, InkContext, InkHost, ReadResult } from '../host';
 import { canonicalLatex } from './latex';
+import { canonicalMathml } from './mathml';
 import { mountFormulaPreview, type FormulaPreviewHandle, type FormulaPreviewOptions } from './preview';
 
 export interface FormulaInk { readonly trace: number; readonly start: number; readonly end: number }
@@ -20,7 +21,12 @@ export interface FormulaReading {
   readonly candidate: number;
   readonly candidates: number;
   readonly latex: string;
-  /** The recogniser's MathML, only for an uncorrected candidate. */
+  /**
+   * Presentation MathML with `data-symbol` attributes: the recogniser's for an uncorrected
+   * candidate, rebuilt as the recogniser writes it after a correction. Absent when the candidate's
+   * own MathML does not rebuild from its graph, or when the corrected symbols would no longer be
+   * numbered in reading order.
+   */
   readonly mathml?: string;
   readonly corrected: boolean;
   readonly symbols: readonly FormulaReadingSymbol[];
@@ -114,13 +120,30 @@ export function createFormulaSession(deps: SessionDeps): FormulaSession {
     if (!rebuilds(s.candidate)) return null;
     return canonicalLatex(candidate.symbols.map((x, i) => s.corrections.get(i) ?? x.label), candidate.relations);
   };
+  // The same check for MathML: the rebuilt `data-symbol` numbering is then the recogniser's.
+  const mathmlRebuilds = (index: number) => {
+    const candidate = result.candidates[index];
+    return canonicalMathml(candidate.symbols.map(x => x.label), candidate.relations) === candidate.mathml;
+  };
+  const mathmlOf = (s: State): string | undefined => {
+    const candidate = result.candidates[s.candidate];
+    if (!s.corrections.size) return candidate.mathml;
+    if (!mathmlRebuilds(s.candidate)) return undefined;
+    return canonicalMathml(candidate.symbols.map((x, i) => s.corrections.get(i) ?? x.label), candidate.relations) ?? undefined;
+  };
   const ink = (ranges: readonly { stroke: number; start: number; end: number }[]) => Object.freeze(ranges.map(r => Object.freeze({ trace: strokes[r.stroke], start: r.start, end: r.end })));
+  // A state is never changed, only replaced: its reading is built once.
+  let cached: { state: State; reading: FormulaReading } | null = null;
   const reading = (): FormulaReading => {
+    if (cached?.state !== state) cached = { state, reading: build(state) };
+    return cached.reading;
+  };
+  const build = (state: State): FormulaReading => {
     const candidate = result.candidates[state.candidate];
-    const corrected = state.corrections.size > 0;
+    const corrected = state.corrections.size > 0, mathml = mathmlOf(state);
     return Object.freeze({
       candidate: state.candidate, candidates: result.candidates.length, latex: latexOf(state)!, corrected,
-      ...(corrected ? {} : { mathml: candidate.mathml }),
+      ...(mathml === undefined ? {} : { mathml }),
       symbols: Object.freeze(candidate.symbols.map((symbol, index) => Object.freeze({
         index, label: state.corrections.get(index) ?? symbol.label, original: symbol.label, score: symbol.score,
         alternatives: symbol.alternatives, ink: ink(symbol.ink), corrected: state.corrections.has(index),

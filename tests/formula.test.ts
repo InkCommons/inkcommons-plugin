@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { updateMathRegions, type MathRelation, type MathResult } from '@inkcommons/core';
 import { createInkCommonsPlugin } from '../src/plugin';
+import { readFileSync } from 'node:fs';
 import { canonicalLatex } from '../src/formula/latex';
+import { canonicalMathml } from '../src/formula/mathml';
+import { strokesInLoop } from '../src/formula/select';
 import { MATH_PREVIEW_M8_17B, formulaArtifacts, type FormulaArtifact, type FormulaModel } from '../src/formula/model';
 import type { Attachment, FormulaHost, InkContext, InkHost } from '../src/host';
 
@@ -14,7 +17,7 @@ const plain = `<ink xmlns="http://www.w3.org/2003/InkML"><traceFormat><channel n
 const leaks = (value: unknown) => /101\.125|7\.375/.test(JSON.stringify(value, (_k, v) => v instanceof Element || v instanceof Document ? '[node]' : v));
 
 const MATHML = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>';
-type Spec = { labels: string[]; relations: [number, number, MathRelation['relation']][]; latex?: string; alternatives?: Record<number, string[]> };
+type Spec = { labels: string[]; relations: [number, number, MathRelation['relation']][]; latex?: string; mathml?: string; alternatives?: Record<number, string[]> };
 /** One symbol per stroke, every point assigned. */
 function reading(specs: Spec[], vocabulary = 'inkcommons-math/1', model = MATH_PREVIEW_M8_17B.model): MathResult {
   return {
@@ -24,12 +27,23 @@ function reading(specs: Spec[], vocabulary = 'inkcommons-math/1', model = MATH_P
       symbols: spec.labels.map((label, i) => ({ label, score: 0.9, ink: [{ stroke: i, start: 0, end: 3 }], alternatives: (spec.alternatives?.[i] ?? []).map((l, k) => ({ label: l, score: 0.05 - k * 0.01 })) })),
       relations: spec.relations.map(([parent, child, relation]) => ({ parent, child, relation })),
       latex: spec.latex ?? canonicalLatex(spec.labels, spec.relations.map(([parent, child, relation]) => ({ parent, child, relation })))!,
-      mathml: MATHML, unassigned: [],
+      mathml: spec.mathml ?? MATHML, unassigned: [],
     })),
   };
 }
 const aPlusB = (): Spec => ({ labels: ['a', '+', 'b'], relations: [[0, 1, 'Right'], [1, 2, 'Right']], alternatives: { 0: ['\\alpha'], 2: ['6', 'h'] } });
 const fraction = (): Spec => ({ labels: ['-', '1', '2'], relations: [[0, 1, 'Above'], [0, 2, 'Below']] });
+/** The same reading with the MathML the recogniser writes for it. */
+const written = (spec: Spec): Spec => ({ ...spec, mathml: canonicalMathml(spec.labels, spec.relations.map(([parent, child, relation]) => ({ parent, child, relation })))! });
+const M = (body: string) => `<math xmlns="http://www.w3.org/1998/Math/MathML">${body}</math>`;
+/** A host renderer that shows the MathML as it is, in the preview's document. */
+const mathmlRenderer = () => vi.fn(async (input: { latex: string; mathml?: string; document: Document }) => {
+  if (!input.mathml) { const span = input.document.createElement('span'); span.textContent = input.latex; return { status: 'rendered' as const, element: span }; }
+  const parsed = new DOMParser().parseFromString(input.mathml, 'application/xml').documentElement;
+  return { status: 'rendered' as const, element: input.document.importNode(parsed, true) };
+});
+const pointer = (target: Element, type: string, init: MouseEventInit = {}) => target.dispatchEvent(new (globalThis.PointerEvent ?? MouseEvent)(type, { bubbles: true, cancelable: true, button: 0, ...init }));
+const key = (target: Element, k: string, init: KeyboardEventInit = {}) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }));
 
 // Synthetic artifacts with their own digests, in place of the real files.
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -538,5 +552,300 @@ describe('canonical LaTeX', () => {
     expect(canonicalLatex(['\\sqrt', 'a'], rel([[0, 1, 'Right']]))).toBeNull();
     expect(canonicalLatex(['a', 'b'], [])).toBeNull();
     expect(canonicalLatex(['\\sum', 'i', 'j'], rel([[0, 1, 'Sub'], [0, 2, 'Below']]))).toBeNull();
+  });
+});
+
+describe('canonical MathML', () => {
+  const rel = (list: [number, number, MathRelation['relation']][]) => list.map(([parent, child, relation]) => ({ parent, child, relation }));
+  it('writes the specification example', () => {
+    expect(canonicalMathml(['x', '2', '+', '1'], rel([[0, 1, 'Sup'], [0, 2, 'Right'], [2, 3, 'Right']])))
+      .toBe(M('<msup><mi data-symbol="0">x</mi><mn data-symbol="1">2</mn></msup><mo data-symbol="2">+</mo><mn data-symbol="3">1</mn>'));
+  });
+  it('follows the recogniser writer for tokens, structures and decorations', () => {
+    const one = (label: string) => canonicalMathml([label], []);
+    expect(one('7')).toBe(M('<mn data-symbol="0">7</mn>'));
+    expect(one('\\alpha')).toBe(M('<mi data-symbol="0">α</mi>'));
+    expect(one('\\sin')).toBe(M('<mi data-symbol="0">sin</mi>'));
+    expect(one('\\lim')).toBe(M('<mi data-symbol="0">lim</mi>'));
+    expect(one('\\infty')).toBe(M('<mi data-symbol="0">∞</mi>'));
+    expect(one('-')).toBe(M('<mo data-symbol="0">−</mo>'));
+    expect(one('\\int')).toBe(M('<mo data-symbol="0">∫</mo>'));
+    expect(one('\\{')).toBe(M('<mo data-symbol="0">{</mo>'));
+    expect(one('<')).toBe(M('<mo data-symbol="0">&lt;</mo>'));
+    expect(one('\\partial')).toBe(M('<mi data-symbol="0">∂</mi>'));
+    expect(one('\\mathbb{R}')).toBe(M('<mi data-symbol="0">ℝ</mi>'));
+    expect(one('\\forall')).toBe(M('<mo data-symbol="0">∀</mo>'));
+    // Index before radicand in reading order, after it in MathML.
+    expect(canonicalMathml(['\\sqrt', '3', 'x'], rel([[0, 1, 'Above'], [0, 2, 'Inside']]))).toBe(M('<mroot data-symbol="0"><mi data-symbol="2">x</mi><mn data-symbol="1">3</mn></mroot>'));
+    expect(canonicalMathml(['\\sqrt', 'x', '2'], rel([[0, 1, 'Inside'], [0, 2, 'Sup']]))).toBe(M('<msup><msqrt data-symbol="0"><mi data-symbol="1">x</mi></msqrt><mn data-symbol="2">2</mn></msup>'));
+    expect(canonicalMathml(['\\int', '0', '1'], rel([[0, 1, 'Below'], [0, 2, 'Above']]))).toBe(M('<msubsup><mo data-symbol="0">∫</mo><mn data-symbol="1">0</mn><mn data-symbol="2">1</mn></msubsup>'));
+    expect(canonicalMathml(['\\prod', 'n'], rel([[0, 1, 'Above']]))).toBe(M('<mover><mo data-symbol="0">∏</mo><mi data-symbol="1">n</mi></mover>'));
+    expect(canonicalMathml(['\\overrightarrow', 'u'], rel([[0, 1, 'Below']]))).toBe(M('<mover accent="true"><mi data-symbol="1">u</mi><mo data-symbol="0">→</mo></mover>'));
+    expect(canonicalMathml(['\\underline', 'x'], rel([[0, 1, 'Above']]))).toBe(M('<munder accentunder="true"><mi data-symbol="1">x</mi><mo data-symbol="0">_</mo></munder>'));
+  });
+  it('matches the recogniser on its reference layouts', () => {
+    // A selection of eval/fixtures/math-layouts.json of InkCommons Recognition (1b17835), written by
+    // LabelGraph::canonical_latex and LabelGraph::mathml.
+    const layouts: { symbols: string[]; relations: MathRelation[]; latex: string; mathml: string }[] = JSON.parse(readFileSync('tests/fixtures/math-layouts.json', 'utf8'));
+    expect(layouts).toHaveLength(10);
+    for (const layout of layouts) {
+      expect(canonicalLatex(layout.symbols, layout.relations), layout.latex).toBe(layout.latex);
+      expect(canonicalMathml(layout.symbols, layout.relations), layout.latex).toBe(layout.mathml);
+    }
+  });
+  it('refuses graphs that are not a layout, out of reading order or with unknown labels', () => {
+    expect(canonicalMathml([], [])).toBeNull();
+    expect(canonicalMathml(['-', 'a'], rel([[0, 1, 'Above']]))).toBeNull();
+    expect(canonicalMathml(['\\later'], [])).toBeNull();
+    // The recogniser numbers symbols in reading order; these symbols are not in that order.
+    expect(canonicalMathml(['b', '+', 'a'], rel([[2, 1, 'Right'], [1, 0, 'Right']]))).toBeNull();
+    expect(canonicalLatex(['b', '+', 'a'], rel([[2, 1, 'Right'], [1, 0, 'Right']]))).toBe('a + b');
+  });
+});
+
+describe('MathML of corrected readings', () => {
+  it('rebuilds the MathML as the recogniser writes it, and the host renders it', async () => {
+    const renderFormula = mathmlRenderer();
+    const f = fixture({ recognize: () => reading([written(aPlusB())]), formula: { renderFormula } });
+    const session = await open(f, 'occ', { strokes: [0, 1, 2] });
+    expect(session.reading().mathml).toBe(M('<mi data-symbol="0">a</mi><mo data-symbol="1">+</mo><mi data-symbol="2">b</mi>'));
+    const change = session.correct(2, '6');
+    expect(change.status === 'changed' && change.reading.mathml).toBe(M('<mi data-symbol="0">a</mi><mo data-symbol="1">+</mo><mn data-symbol="2">6</mn>'));
+    const container = document.createElement('div'); document.body.append(container);
+    await session.mount(container).ready;
+    expect(renderFormula.mock.calls.at(-1)![0]).toMatchObject({ latex: 'a + 6', mathml: M('<mi data-symbol="0">a</mi><mo data-symbol="1">+</mo><mn data-symbol="2">6</mn>') });
+    expect(container.querySelector('.inkcommons-formula-rendering mn')?.textContent).toBe('6');
+    session.undo();
+    expect(session.reading().mathml).toBe(M('<mi data-symbol="0">a</mi><mo data-symbol="1">+</mo><mi data-symbol="2">b</mi>'));
+  });
+  it('rebuilds fractions and roots', async () => {
+    const f = fixture({ recognize: () => reading([written(fraction())]) });
+    const session = await open(f, 'occ', { strokes: [0, 1, 2] });
+    expect(session.correct(2, '\\pi')).toMatchObject({ reading: { latex: '\\frac { 1 } { \\pi }', mathml: M('<mfrac data-symbol="0"><mn data-symbol="1">1</mn><mi data-symbol="2">π</mi></mfrac>') } });
+  });
+  it('leaves MathML out when the candidate does not rebuild to its own MathML', async () => {
+    const f = fixture({ recognize: () => reading([aPlusB()]) });
+    const session = await open(f, 'occ', { strokes: [0, 1, 2] });
+    expect(session.reading().mathml).toBe(MATHML);
+    expect(session.correct(2, '6')).toMatchObject({ status: 'changed', reading: { latex: 'a + 6', corrected: true } });
+    expect(session.reading()).not.toHaveProperty('mathml');
+  });
+  it('leaves MathML out when a correction would number symbols out of reading order', async () => {
+    const f = fixture({ recognize: () => reading([written(fraction())]) });
+    const session = await open(f, 'occ', { strokes: [0, 1, 2] });
+    // A sum reads its lower limit first: data-symbol 1 would name the denominator.
+    expect(session.correct(0, '\\sum')).toMatchObject({ status: 'changed', reading: { latex: '\\sum _ { 2 } ^ { 1 }' } });
+    expect(session.reading()).not.toHaveProperty('mathml');
+  });
+});
+
+describe('ink and symbols in the preview', () => {
+  // `sin` written with one stroke for `s` and `i`, then `n`; the last stroke is a stray mark.
+  const split = (): MathResult => ({
+    kind: 'math', version: 1, vocabulary: 'inkcommons-math/1', partial: false, model: { ...MATH_PREVIEW_M8_17B.model },
+    candidates: [{
+      score: 0.8,
+      symbols: [
+        { label: 's', score: 0.8, ink: [{ stroke: 0, start: 0, end: 2 }], alternatives: [{ label: '5', score: 0.1 }] },
+        { label: 'i', score: 0.8, ink: [{ stroke: 0, start: 2, end: 3 }], alternatives: [] },
+        { label: 'n', score: 0.8, ink: [{ stroke: 1, start: 0, end: 3 }], alternatives: [{ label: 'h', score: 0.1 }] },
+      ],
+      relations: [{ parent: 0, child: 1, relation: 'Right' }, { parent: 1, child: 2, relation: 'Right' }],
+      latex: 's i n', mathml: canonicalMathml(['s', 'i', 'n'], [{ parent: 0, child: 1, relation: 'Right' }, { parent: 1, child: 2, relation: 'Right' }])!,
+      unassigned: [{ stroke: 2, start: 0, end: 3 }],
+    }],
+  });
+  async function mounted(renderFormula = mathmlRenderer()) {
+    const f = fixture({ recognize: () => split(), formula: { renderFormula } });
+    const session = await open(f, 'occ', { strokes: [4, 5, 6] });
+    const container = document.createElement('div'); document.body.append(container);
+    expect(await session.mount(container).ready).toMatchObject({ rendered: 'host' });
+    const q = (selector: string) => container.querySelector(selector);
+    const all = (selector: string) => [...container.querySelectorAll(selector)];
+    const linked = () => all('.inkcommons-formula-symbols button.is-linked').map(b => b.textContent);
+    const hovered = () => all('.inkcommons-formula-hover').map(p => p.getAttribute('data-trace') + ':' + p.getAttribute('points')!.split(' ').length);
+    return { f, session, container, q, all, linked, hovered };
+  }
+  it('hovering a stroke marks the symbol that owns those points', async () => {
+    const { q, all, linked, hovered } = await mounted();
+    // One target per symbol range: the shared stroke has two.
+    expect(all('.inkcommons-formula-target').map(t => `${t.getAttribute('data-trace')}/${t.getAttribute('data-symbol')}`)).toEqual(['4/0', '4/1', '5/2']);
+    pointer(q('.inkcommons-formula-target[data-symbol="1"]')!, 'pointerover');
+    expect(linked()).toEqual(['i']);
+    // A one-point range is drawn as a dot.
+    expect(hovered()).toEqual(['4:2']);
+    expect(all('.inkcommons-formula-rendering .inkcommons-formula-linked').map(e => e.textContent)).toEqual(['i']);
+    pointer(q('.inkcommons-formula-target[data-symbol="2"]')!, 'pointerover');
+    expect(linked()).toEqual(['n']);
+    pointer(q('svg.inkcommons-formula-ink')!, 'pointerleave');
+    expect(linked()).toEqual([]);
+    expect(hovered()).toEqual([]);
+    expect(all('.inkcommons-formula-linked')).toHaveLength(0);
+  });
+  it('clicking a stroke selects its symbol and offers its alternatives', async () => {
+    const { q, all } = await mounted();
+    q('.inkcommons-formula-target[data-symbol="0"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(q('button[aria-label="Symbol 1: s"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(all('.inkcommons-formula-highlight').map(p => p.getAttribute('data-trace'))).toEqual(['4']);
+    expect(all('.inkcommons-formula-alternatives button').map(b => b.textContent)).toEqual(['5']);
+    expect(all('.inkcommons-formula-rendering .inkcommons-formula-linked').map(e => e.textContent)).toEqual(['s']);
+  });
+  it('moves between strokes with the keyboard', async () => {
+    const { q, linked } = await mounted();
+    const ink = q('svg.inkcommons-formula-ink')!;
+    expect(ink.getAttribute('tabindex')).toBe('0');
+    key(ink, 'ArrowRight');
+    expect(q('.inkcommons-formula-hint')?.textContent).toBe('Stroke 1 of 3: s, i');
+    expect(linked()).toEqual(['s', 'i']);
+    expect(q('.inkcommons-formula-cursor')?.getAttribute('data-trace')).toBe('4');
+    key(ink, 'End');
+    expect(q('.inkcommons-formula-hint')?.textContent).toBe('Stroke 3 of 3: not part of a symbol');
+    expect(linked()).toEqual([]);
+    key(ink, 'ArrowLeft');
+    expect(linked()).toEqual(['n']);
+    key(ink, 'Enter');
+    expect(q('button[aria-label="Symbol 3: n"]')?.getAttribute('aria-pressed')).toBe('true');
+    key(ink, 'Escape');
+    expect(q('.inkcommons-formula-cursor')).toBeNull();
+    expect(q('.inkcommons-formula-hint')?.textContent).toBe('');
+  });
+  it('hovering a rendered symbol highlights its ink, also after a correction', async () => {
+    const { session, q, all, linked, hovered } = await mounted();
+    pointer(q('.inkcommons-formula-rendering [data-symbol="0"]')!, 'pointerover');
+    expect(hovered()).toEqual(['4:2']);
+    expect(linked()).toEqual(['s']);
+    pointer(q('.inkcommons-formula-rendering')!, 'pointerleave');
+    expect(hovered()).toEqual([]);
+    session.correct(2, 'h');
+    await vi.waitFor(() => expect(q('.inkcommons-formula-rendering [data-symbol="2"]')?.textContent).toBe('h'));
+    pointer(q('.inkcommons-formula-rendering [data-symbol="2"]')!, 'pointerover');
+    expect(hovered()).toEqual(['5:3']);
+    q('.inkcommons-formula-rendering [data-symbol="2"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(q('button[aria-label="Symbol 3: h (read as n)"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(all('.inkcommons-formula-highlight').map(p => p.getAttribute('data-trace'))).toEqual(['5']);
+  });
+  it('ignores renderings without symbol indices and indices outside the reading', async () => {
+    const renderFormula = vi.fn(async (input: { document: Document }) => {
+      const span = input.document.createElement('span');
+      span.innerHTML = '<b>plain</b><i data-symbol="7">out</i><i data-symbol="x">bad</i>';
+      return { status: 'rendered' as const, element: span };
+    });
+    const { q, linked, hovered } = await mounted(renderFormula);
+    for (const target of ['b', 'i[data-symbol="7"]', 'i[data-symbol="x"]']) {
+      pointer(q(`.inkcommons-formula-rendering ${target}`)!, 'pointerover');
+      expect(linked()).toEqual([]); expect(hovered()).toEqual([]);
+    }
+  });
+});
+
+describe('region selection', () => {
+  const view = async (f: ReturnType<typeof fixture>, options: Parameters<typeof f.plugin.selectFormulaStrokes>[3] = {}, occurrence: unknown = 'occ') => {
+    const container = document.createElement('div'); document.body.append(container);
+    const result = f.plugin.selectFormulaStrokes(container, ctx, occurrence, options);
+    await vi.waitFor(() => expect(container.querySelector('.inkcommons-formula-select')).not.toBeNull());
+    const q = (selector: string) => container.querySelector(selector);
+    const ink = q('svg.inkcommons-formula-ink')!;
+    const button = (name: string) => [...container.querySelectorAll('button')].find(b => b.textContent === name)!;
+    const selected = () => [...container.querySelectorAll('.inkcommons-formula-stroke.is-selected')].map(p => Number(p.getAttribute('data-trace')));
+    return { container, result, q, ink, button, selected, status: () => q('.inkcommons-formula-status')?.textContent };
+  };
+  it('picks the strokes a loop surrounds, as the shared editor lasso does', () => {
+    const ink = [[{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 8, y: 0 }], [{ x: 20, y: 0 }, { x: 24, y: 0 }], [], [{ x: 2, y: 30 }]];
+    const box = (x0: number, y0: number, x1: number, y1: number) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+    expect(strokesInLoop(ink, box(-1, -1, 30, 5))).toEqual([0, 1]);
+    // Two of three points inside is enough, one of three is not.
+    expect(strokesInLoop(ink, box(-1, -1, 5, 5))).toEqual([0]);
+    expect(strokesInLoop(ink, box(-1, -1, 2, 5))).toEqual([]);
+    expect(strokesInLoop(ink, box(-1, -1, 30, 40), [3, 0, 2])).toEqual([0, 3]);
+    expect(strokesInLoop(ink, [{ x: 0, y: 0 }, { x: 9, y: 9 }])).toEqual([]);
+  });
+  it('lets the writer choose strokes with the keyboard and reads only those', async () => {
+    const f = fixture();
+    const v = await view(f);
+    expect(v.status()).toBe('No stroke selected.');
+    expect(v.button('Read formula').disabled).toBe(true);
+    expect(v.ink.getAttribute('tabindex')).toBe('0');
+    key(v.ink, 'ArrowRight'); key(v.ink, 'ArrowRight'); key(v.ink, ' ');
+    expect(v.q('.inkcommons-formula-hint')?.textContent).toBe('Stroke 2 of 10, selected');
+    key(v.ink, 'ArrowRight'); key(v.ink, ' '); key(v.ink, 'ArrowRight'); key(v.ink, ' ');
+    expect(v.selected()).toEqual([1, 2, 3]);
+    expect(v.status()).toBe('3 strokes selected.');
+    key(v.ink, 'Enter');
+    expect(await v.result).toEqual({ status: 'selected', strokes: [1, 2, 3] });
+    expect(v.container.querySelector('.inkcommons-formula-select')).toBeNull();
+    const session = await open(f, 'occ', { strokes: [1, 2, 3] });
+    expect(session.strokes).toEqual([1, 2, 3]);
+    expect(f.recognize.mock.calls[0][0]).toHaveLength(3);
+  });
+  it('toggles a stroke on a tap and selects all or none', async () => {
+    const f = fixture();
+    const v = await view(f, { strokes: [7] });
+    expect(v.selected()).toEqual([7]);
+    const hit = v.q('.inkcommons-formula-target[data-trace="4"]')!;
+    pointer(hit, 'pointerdown', { clientX: 10, clientY: 10 }); pointer(hit, 'pointerup', { clientX: 11, clientY: 10 });
+    expect(v.selected()).toEqual([4, 7]);
+    pointer(hit, 'pointerdown', { clientX: 10, clientY: 10 }); pointer(hit, 'pointerup', { clientX: 10, clientY: 10 });
+    expect(v.selected()).toEqual([7]);
+    v.button('Select all').click();
+    expect(v.selected()).toHaveLength(10);
+    key(v.ink, 'a', { ctrlKey: true });
+    v.button('Clear').click();
+    expect(v.selected()).toEqual([]);
+    key(v.ink, 'a', { ctrlKey: true });
+    expect(v.selected()).toHaveLength(10);
+    v.button('Read formula').click();
+    expect(await v.result).toEqual({ status: 'selected', strokes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] });
+  });
+  it('reopens a stored region in its own order and refuses a selection that cuts it', async () => {
+    const source = updateMathRegions(plain, [{ strokes: [2, 0, 1], result: reading([aPlusB()]) }]);
+    const f = fixture({ source });
+    const v = await view(f);
+    expect(v.container.querySelectorAll('.inkcommons-formula-stroke.is-region')).toHaveLength(3);
+    v.button('Stored formula 1').click();
+    expect(v.status()).toBe('3 strokes selected.');
+    key(v.ink, 'End'); key(v.ink, ' ');
+    expect(v.button('Read formula').disabled).toBe(true);
+    expect(v.status()).toMatch(/cuts a stored formula/);
+    key(v.ink, ' '); key(v.ink, 'Home'); key(v.ink, ' ');
+    expect(v.button('Read formula').disabled).toBe(true);
+    key(v.ink, ' ');
+    key(v.ink, 'Enter');
+    expect(await v.result).toEqual({ status: 'selected', strokes: [2, 0, 1] });
+    const session = await open(f, 'occ', { strokes: [2, 0, 1] });
+    expect(session.origin).toBe('stored');
+  });
+  it('cancels with Escape, the cancel button, the signal or disposal, and removes the view', async () => {
+    const f = fixture();
+    const one = await view(f);
+    key(one.ink, 'Escape');
+    expect(await one.result).toEqual({ status: 'cancelled' });
+    const two = await view(f, { strokes: [1] });
+    two.button('Cancel').click();
+    expect(await two.result).toEqual({ status: 'cancelled' });
+    const controller = new AbortController();
+    const three = await view(f, { signal: controller.signal });
+    controller.abort();
+    expect(await three.result).toEqual({ status: 'cancelled' });
+    const four = await view(f);
+    f.plugin.dispose();
+    expect(await four.result).toEqual({ status: 'cancelled' });
+    expect(document.querySelector('.inkcommons-formula-select')).toBeNull();
+    expect(f.recognize).not.toHaveBeenCalled();
+  });
+  it('is unsupported without the formula capability, for SVG, a drawing without strokes and a later annotation', async () => {
+    const container = document.createElement('div');
+    expect(await fixture({ formula: false }).plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'unsupported', reason: 'capability' });
+    expect(await fixture({ source: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' }).plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'unsupported', reason: 'format' });
+    expect(await fixture({ source: plain.replace(/<trace>.*<\/trace>/, '') }).plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'unsupported', reason: 'format' });
+    const later = plain.replace('<traceFormat>', '<annotation type="inkcommons-math" encoding="application/json">{"version":2,"regions":[]}</annotation><traceFormat>');
+    expect(await fixture({ source: later }).plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'unsupported', reason: 'annotation' });
+    expect(container.childElementCount).toBe(0);
+  });
+  it('reports a stale context without showing the drawing', async () => {
+    const f = fixture();
+    vi.mocked(f.host.validateContext).mockResolvedValueOnce({ status: 'conflict' });
+    const container = document.createElement('div');
+    expect(await f.plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'conflict' });
+    expect(container.childElementCount).toBe(0);
   });
 });

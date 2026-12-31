@@ -1,5 +1,5 @@
 import { editDrawingResult } from '@inkcommons/core/editor/host';
-import type { CreateResult, EditResult, FlattenResult, FormulaReadResult, InkContext, InkHost, RemoveResult } from './host';
+import type { CreateResult, EditResult, FlattenResult, FormulaReadResult, FormulaStrokeSelection, InkContext, InkHost, RemoveResult } from './host';
 import { type FormulaRuntime } from './formula/loader';
 import { type PreviewHandle, type PreviewOptions } from './preview';
 type DrawingEditResult = Awaited<ReturnType<typeof editDrawingResult>>;
@@ -26,6 +26,10 @@ export interface FormulaReadOptions extends OperationOptions {
     /** Integer from 1 to 16. Default 5. */
     maxCandidates?: number;
 }
+export interface FormulaSelectOptions extends OperationOptions {
+    /** Trace ordinals selected at first, for instance the previous selection. */
+    strokes?: readonly number[];
+}
 export interface OperationOptions {
     signal?: AbortSignal;
 }
@@ -44,6 +48,12 @@ export interface InkCommonsPlugin {
     mountPreview(container: HTMLElement, context: InkContext, occurrenceToken: unknown, options?: PreviewOptions): PreviewHandle;
     /** Read handwritten maths locally. `unsupported` without the host's optional formula capability. */
     readFormula(context: InkContext, occurrenceToken: unknown, options?: FormulaReadOptions): Promise<FormulaReadResult>;
+    /**
+     * Let the writer choose the strokes of a formula in `container`, with a loop, a click or the
+     * keyboard. Pass the result to `readFormula` as `strokes`. Nothing is read or written but the
+     * drawing; the view is removed when the writer confirms or cancels, or the signal aborts.
+     */
+    selectFormulaStrokes(container: HTMLElement, context: InkContext, occurrenceToken: unknown, options?: FormulaSelectOptions): Promise<FormulaStrokeSelection>;
     dispose(): void;
 }
 /** A plugin instance owns its operations; it never owns the host's vault or note editor. */

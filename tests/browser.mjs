@@ -67,7 +67,46 @@ try {
   assert.equal(await formula.locator('code').textContent(), '1 + 7');
   await formulaPage.getByRole('button', { name: 'Undo correction' }).click();
   assert.equal(await formula.locator('code').textContent(), '1 + 1');
+  // Ink to symbol: hovering the last stroke marks its symbol; the arrow keys do the same.
+  // The target is transparent, so Playwright does not count it as visible.
+  await formula.locator('.inkcommons-formula-target[data-symbol="2"]').hover({ force: true });
+  assert.match(await formulaPage.getByRole('button', { name: 'Symbol 3: 1' }).getAttribute('class'), /is-linked/);
+  await formula.locator('svg.inkcommons-formula-ink').focus(); await formulaPage.keyboard.press('ArrowRight'); await formulaPage.keyboard.press('ArrowRight');
+  assert.equal(await formula.locator('.inkcommons-formula-hint').textContent(), 'Stroke 2 of 4: +');
+  await formulaPage.keyboard.press('Enter');
+  assert.equal(await formulaPage.getByRole('button', { name: 'Symbol 2: +' }).getAttribute('aria-pressed'), 'true');
   await formulaPage.evaluate(() => window.inkTest.formula.plugin.dispose());
+
+  // Region selection: a loop drawn with the pointer, then the keyboard, then reading the selection.
+  const selection = formulaPage.locator('#editor');
+  await formulaPage.evaluate(() => { window.selection = window.inkTest.formula.rendered.selectFormulaStrokes(document.getElementById('editor'), window.inkTest.formula.context, 'occ'); });
+  const drawing = selection.locator('svg.inkcommons-formula-ink'); await drawing.waitFor();
+  const area = await drawing.boundingBox(); assert.ok(area);
+  await formulaPage.mouse.move(area.x + 2, area.y + 2); await formulaPage.mouse.down();
+  for (const [x, y] of [[area.width - 2, 2], [area.width - 2, area.height - 2], [2, area.height - 2], [2, 4]]) await formulaPage.mouse.move(area.x + x, area.y + y, { steps: 4 });
+  await formulaPage.mouse.up();
+  assert.equal(await selection.locator('.inkcommons-formula-status').textContent(), '4 strokes selected.');
+  await formulaPage.keyboard.press('End'); await formulaPage.keyboard.press('Space');
+  assert.equal(await selection.locator('.inkcommons-formula-status').textContent(), '3 strokes selected.');
+  await formulaPage.keyboard.press('Space'); await formulaPage.keyboard.press('Enter');
+  assert.deepEqual(await formulaPage.evaluate(() => window.selection), { status: 'selected', strokes: [0, 1, 2, 3] });
+  assert.equal(await selection.locator('.inkcommons-formula-select').count(), 0);
+
+  // Rendered symbol to ink, with the browser's own MathML rendering, also after a correction.
+  await formulaPage.evaluate(async () => {
+    const read = await window.inkTest.formula.rendered.readFormula(window.inkTest.formula.context, 'occ', { strokes: window.selection.strokes });
+    if (read.status !== 'ready') throw new Error(JSON.stringify(read));
+    await read.session.mount(document.getElementById('preview')).ready;
+  });
+  await formula.locator('.inkcommons-formula-rendering [data-symbol="2"]').hover();
+  assert.equal(await formula.locator('.inkcommons-formula-hover').getAttribute('data-trace'), '3');
+  assert.ok((await formula.locator('.inkcommons-formula-hover').boundingBox()).width > 0);
+  await formula.locator('.inkcommons-formula-rendering [data-symbol="2"]').click();
+  await formulaPage.getByRole('button', { name: 'Replace 1 with 7' }).click();
+  await formula.locator('.inkcommons-formula-rendering mn[data-symbol="2"]', { hasText: '7' }).waitFor();
+  await formula.locator('.inkcommons-formula-rendering [data-symbol="1"]').hover();
+  assert.deepEqual(await formula.locator('.inkcommons-formula-hover').evaluateAll(paths => paths.map(p => p.getAttribute('data-trace'))), ['1', '2']);
+  await formulaPage.evaluate(() => window.inkTest.formula.rendered.dispose());
   assert.deepEqual(errors, []);
-  console.log('Shared editor, opaque token, host creation, reference insertion, preview and formula preview: OK');
+  console.log('Shared editor, opaque token, host creation, reference insertion, preview, formula preview, stroke selection and symbol linking: OK');
 } finally { await browser.close(); }

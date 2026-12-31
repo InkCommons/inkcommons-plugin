@@ -18,6 +18,11 @@ const svgNs = 'http://www.w3.org/2000/svg';
  * Read-only view of a formula session: the region's strokes, with the focused symbol's strokes
  * highlighted and unexplained ink marked, the host's rendering (or the LaTeX), the candidates and
  * one symbol's alternatives. Note changes happen only through the explicit edit action.
+ *
+ * Ink and symbols are linked both ways. Hovering a stroke, or moving to it with the arrow keys,
+ * marks the symbol that owns it in the symbol list and in the rendering; clicking it, Enter or
+ * Space focuses that symbol. When the host's rendering keeps the `data-symbol` attributes of the
+ * MathML, hovering or clicking a rendered symbol does the same for its ink.
  */
 export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink: RecognitionInk, container: HTMLElement, options: FormulaPreviewOptions = {}): FormulaPreviewHandle {
   const doc = container.ownerDocument;
@@ -32,7 +37,9 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
 
   // Strokes of the region, in document coordinates.
   const svg = doc.createElementNS(svgNs, 'svg');
-  svg.setAttribute('class', 'inkcommons-formula-ink'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Handwritten formula');
+  svg.setAttribute('class', 'inkcommons-formula-ink'); svg.setAttribute('role', 'group'); svg.setAttribute('tabindex', '0');
+  svg.setAttribute('aria-label', 'Handwritten formula. Arrow keys move between strokes, Enter selects the symbol of a stroke.');
+  svg.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Home End Enter Space Escape');
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const trace of session.strokes) for (const p of ink[trace] ?? []) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); }
   const size = Math.max(maxX - minX, maxY - minY, 1), pad = size * 0.08 + 2;
@@ -50,7 +57,10 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
   };
   for (const trace of session.strokes) { const path = line(trace, 0, Infinity, 'inkcommons-formula-stroke'); if (path) svg.append(path); }
   const overlay = doc.createElementNS(svgNs, 'g'); svg.append(overlay);
-  root.append(svg);
+  // Wide transparent copies of each symbol's ink, on top, to point at a symbol.
+  const targets = doc.createElementNS(svgNs, 'g'); targets.setAttribute('class', 'inkcommons-formula-targets'); svg.append(targets);
+  const hint = el('p', 'inkcommons-formula-hint'); hint.setAttribute('aria-live', 'polite');
+  root.append(svg, hint);
 
   const rendering = el('div', 'inkcommons-formula-rendering'); rendering.setAttribute('aria-live', 'polite');
   const candidates = el('div', 'inkcommons-formula-candidates');
@@ -61,11 +71,45 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
   root.append(rendering, candidates, symbols, alternatives, actions, status);
 
   let focused: number | null = null;
+  /** Symbols pointed at in the ink or the rendering, not selected. */
+  let hovered: readonly number[] = [];
+  /** Keyboard position in the region's strokes. */
+  let cursor: number | null = null;
   let renderToken = 0;
   let firstRender: (value: { status: 'ready' | 'cancelled'; rendered: 'host' | 'latex' }) => void;
   const ready = new Promise<{ status: 'ready' | 'cancelled'; rendered: 'host' | 'latex' }>(resolve => { firstRender = resolve; });
 
-  const highlight = (ranges: readonly FormulaInk[], className: string) => { for (const r of ranges) { const path = line(r.trace, r.start, r.end, className); if (path) overlay.append(path); } };
+  const highlight = (ranges: readonly FormulaInk[], className: string, into: Element = overlay) => {
+    for (const r of ranges) { const path = line(r.trace, r.start, r.end, className); if (path) into.append(path); }
+  };
+  const owners = (trace: number) => session.reading().symbols.filter(s => s.ink.some(r => r.trace === trace)).map(s => s.index);
+  /** A symbol index of the current reading named by `data-symbol` on `target` or an ancestor inside `scope`. */
+  const symbolAt = (target: EventTarget | null, scope: Element): number | null => {
+    const node = target && typeof (target as Element).closest === 'function' ? (target as Element).closest('[data-symbol]') : null;
+    if (!node || !scope.contains(node)) return null;
+    const value = node.getAttribute('data-symbol') ?? '';
+    const index = /^\d+$/.test(value) ? Number(value) : -1;
+    return session.reading().symbols[index] ? index : null;
+  };
+  const one = (index: number | null): number[] => index === null ? [] : [index];
+  const sameList = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const paint = (): void => {
+    if (controller.signal.aborted) return;
+    const reading = session.reading();
+    overlay.replaceChildren();
+    highlight(reading.unassigned, 'inkcommons-formula-unassigned');
+    for (const index of hovered) if (index !== focused && reading.symbols[index]) highlight(reading.symbols[index].ink, 'inkcommons-formula-hover');
+    if (focused !== null && reading.symbols[focused]) highlight(reading.symbols[focused].ink, 'inkcommons-formula-highlight');
+    const trace = cursor === null ? undefined : session.strokes[cursor];
+    if (trace !== undefined) { const path = line(trace, 0, Infinity, 'inkcommons-formula-cursor'); if (path) overlay.append(path); }
+    for (const b of symbols.querySelectorAll('button')) b.classList.toggle('is-linked', hovered.includes(Number(b.getAttribute('data-symbol'))));
+    for (const node of rendering.querySelectorAll('[data-symbol]')) {
+      const index = symbolAt(node, rendering);
+      node.classList.toggle('inkcommons-formula-linked', index !== null && (index === focused || hovered.includes(index)));
+    }
+  };
+  const hover = (next: readonly number[]) => { if (!sameList(next, hovered)) { hovered = next; paint(); } };
+  const choose = (index: number | null) => { focused = index !== null && focused === index ? null : index; draw(); };
   const button = (label: string, title: string, onClick: () => void) => {
     const b = el('button', 'inkcommons-action', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title);
     b.addEventListener('click', onClick); return b;
@@ -83,7 +127,7 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
         const out = await renderer({ latex: reading.latex, ...(reading.mathml ? { mathml: reading.mathml } : {}), document: doc }, { signal: controller.signal });
         // A later change or disposal owns the view now.
         if (token !== renderToken || controller.signal.aborted) return;
-        if (out.status === 'rendered') { rendering.replaceChildren(out.element); used = 'host'; }
+        if (out.status === 'rendered') { rendering.replaceChildren(out.element); used = 'host'; paint(); }
         else fallback(reading.latex);
       } catch {
         if (token !== renderToken || controller.signal.aborted) return;
@@ -96,9 +140,15 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
   const draw = (): void => {
     if (controller.signal.aborted) return;
     const reading = session.reading();
-    overlay.replaceChildren();
-    highlight(reading.unassigned, 'inkcommons-formula-unassigned');
-    if (focused !== null && reading.symbols[focused]) highlight(reading.symbols[focused].ink, 'inkcommons-formula-highlight');
+    const active = doc.activeElement, again = active && symbols.contains(active) ? active.getAttribute('data-symbol') : null;
+    targets.replaceChildren();
+    for (const symbol of reading.symbols) {
+      const before = targets.childElementCount;
+      highlight(symbol.ink, 'inkcommons-formula-target', targets);
+      for (const path of [...targets.children].slice(before)) {
+        path.setAttribute('data-symbol', String(symbol.index)); path.setAttribute('stroke', 'transparent'); path.setAttribute('stroke-width', String(Number(width) * 5));
+      }
+    }
     candidates.replaceChildren();
     if (reading.candidates > 1) {
       const select = el('select'); select.setAttribute('aria-label', 'Reading');
@@ -109,8 +159,8 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
       candidates.append(select);
     }
     symbols.replaceChildren(...reading.symbols.map(symbol => {
-      const b = button(symbol.label, `Symbol ${symbol.index + 1}: ${symbol.label}${symbol.corrected ? ` (read as ${symbol.original})` : ''}`, () => { focused = focused === symbol.index ? null : symbol.index; draw(); });
-      b.setAttribute('aria-pressed', String(focused === symbol.index));
+      const b = button(symbol.label, `Symbol ${symbol.index + 1}: ${symbol.label}${symbol.corrected ? ` (read as ${symbol.original})` : ''}`, () => choose(symbol.index));
+      b.setAttribute('aria-pressed', String(focused === symbol.index)); b.setAttribute('data-symbol', String(symbol.index));
       if (symbol.corrected) b.classList.add('is-corrected');
       return b;
     }));
@@ -144,9 +194,42 @@ export function mountFormulaPreview(session: FormulaSession, host: InkHost, ink:
       actions.append(edit);
     }
     if (session.closed && !status.textContent) status.textContent = 'This reading is no longer current.';
+    if (again !== null) symbols.querySelector<HTMLElement>(`button[data-symbol="${again}"]`)?.focus();
+    paint();
   };
 
-  const unsubscribe = session.subscribe(() => { draw(); void render(); });
+  // Ink to symbol.
+  svg.addEventListener('pointerover', event => hover(one(symbolAt(event.target, targets))));
+  svg.addEventListener('pointerleave', () => hover(cursor === null ? [] : owners(session.strokes[cursor])));
+  svg.addEventListener('click', event => { const index = symbolAt(event.target, targets); if (index !== null) choose(index); });
+  const describe = () => {
+    if (cursor === null) { hint.textContent = ''; return; }
+    const reading = session.reading(), own = owners(session.strokes[cursor]);
+    hint.textContent = `Stroke ${cursor + 1} of ${session.strokes.length}: ${own.length ? own.map(i => reading.symbols[i].label).join(', ') : 'not part of a symbol'}`;
+  };
+  svg.addEventListener('keydown', event => {
+    const last = session.strokes.length - 1;
+    const move = (next: number) => { cursor = Math.max(0, Math.min(last, next)); hovered = owners(session.strokes[cursor]); describe(); paint(); };
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') move(cursor === null ? 0 : cursor + 1);
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') move(cursor === null ? last : cursor - 1);
+    else if (event.key === 'Home') move(0);
+    else if (event.key === 'End') move(last);
+    else if ((event.key === 'Enter' || event.key === ' ') && cursor !== null) { const own = owners(session.strokes[cursor]); if (own.length) choose(own[0]); }
+    else if (event.key === 'Escape' && cursor !== null) { cursor = null; hovered = []; describe(); paint(); }
+    else return;
+    event.preventDefault();
+  });
+  svg.addEventListener('blur', () => { cursor = null; hovered = []; describe(); paint(); });
+
+  // Rendered symbol to ink, for a host rendering that keeps `data-symbol`.
+  const renderedHover = (event: Event) => hover(one(symbolAt(event.target, rendering)));
+  rendering.addEventListener('pointerover', renderedHover);
+  rendering.addEventListener('focusin', renderedHover);
+  rendering.addEventListener('pointerleave', () => hover([]));
+  rendering.addEventListener('focusout', () => hover([]));
+  rendering.addEventListener('click', event => { const index = symbolAt(event.target, rendering); if (index !== null) choose(index); });
+
+  const unsubscribe = session.subscribe(() => { hovered = []; describe(); draw(); void render(); });
   const release = () => { unsubscribe(); options.signal?.removeEventListener('abort', abort); root.remove(); firstRender({ status: 'cancelled', rendered: 'latex' }); };
   controller.signal.addEventListener('abort', release, { once: true });
   if (controller.signal.aborted) release(); else { draw(); void render(); }

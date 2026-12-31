@@ -12,6 +12,7 @@
 - Declare the cursive content types directly, so that `dist/types/typing.d.ts` no longer declares `elementDefaults` only for its type. The Obsidian plugin review flagged it in the vendored copy.
 - Pin InkCommons Core 33a59e8: highlighter strokes are composited below the ink in the shared editor, previews and replay, a pen highlighter follows its pressure, and InkML marks highlighter traces (inkcommons-core#18). Also brings the Core paper backgrounds and notebook rulings merged since a259080.
 - Pin InkCommons Core ffc553e: maths regions (`inkcommons-math` annotation), symbol vocabularies checked apart from the result format, and `FormulaHandoffs` bound to a region and revision for a host equation editor (inkcommons-core#20). Also brings sketch widths 0.5 and 1, the pressure of a pen reported as a mouse, `host.css` and the editor `locale` option merged since 33a59e8.
+- Pin InkCommons Core 7702c68: maths regions follow their strokes across ink edits. A region whose stroke changes drops its result and truth, strokes added, removed or reordered elsewhere are remapped, and unreadable maths annotations are refused before editing (inkcommons-core#22).
 - Update the cursive engine from 098c12c to InkCommons Cursive 4a22591. Acronyms, identifiers and units such as LED, TP1, 5V and °C keep plain capitals, and capitals in numeric tokens are scaled to digit height. The five hands keep their names and ids.
 
 ## 0.1.1

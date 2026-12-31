@@ -89,12 +89,13 @@ try {
   await formulaPage.keyboard.press('End'); await formulaPage.keyboard.press('Space');
   assert.equal(await selection.locator('.inkcommons-formula-status').textContent(), '3 strokes selected.');
   await formulaPage.keyboard.press('Space'); await formulaPage.keyboard.press('Enter');
-  assert.deepEqual(await formulaPage.evaluate(() => window.selection), { status: 'selected', strokes: [0, 1, 2, 3] });
+  const chosen = await formulaPage.evaluate(() => window.selection);
+  assert.deepEqual([chosen.status, chosen.strokes], ['selected', [0, 1, 2, 3]]); assert.equal(typeof chosen.revision, 'string');
   assert.equal(await selection.locator('.inkcommons-formula-select').count(), 0);
 
   // Rendered symbol to ink, with the browser's own MathML rendering, also after a correction.
   await formulaPage.evaluate(async () => {
-    const read = await window.inkTest.formula.rendered.readFormula(window.inkTest.formula.context, 'occ', { strokes: window.selection.strokes });
+    const read = await window.inkTest.formula.rendered.readFormula(window.inkTest.formula.context, 'occ', { strokes: window.selection.strokes, revision: window.selection.revision });
     if (read.status !== 'ready') throw new Error(JSON.stringify(read));
     await read.session.mount(document.getElementById('preview')).ready;
   });

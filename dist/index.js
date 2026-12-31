@@ -1593,6 +1593,15 @@ function deepFreeze(value) {
   }
   return value;
 }
+function strokesRevision(source, strokes) {
+  const find = (text) => readMathAnnotation(text).regions.find((r) => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
+  try {
+    const region = find(source) ?? find(updateMathRegions2(source, [{ strokes, result: null }]));
+    return region ? `${strokes.join(" ")}#${region.digest}` : null;
+  } catch {
+    return null;
+  }
+}
 function createInkCommonsPlugin(host, options = {}) {
   let disposed = false;
   const pending = /* @__PURE__ */ new Set();
@@ -1879,6 +1888,7 @@ function createInkCommonsPlugin(host, options = {}) {
       if (!strokes.length || new Set(strokes).size !== strokes.length || strokes.some((s) => !Number.isInteger(s) || s < 0 || s >= ink.length || !ink[s].length)) {
         return { status: "unsupported", reason: "strokes" };
       }
+      if (op.revision !== void 0 && strokesRevision(source, strokes) !== op.revision) return { status: "stale", reason: "selection" };
       const annotation = readMathAnnotation(source, { vocabularies });
       if (annotation.status === "unsupported" || annotation.status === "invalid") return { status: "unsupported", reason: "annotation" };
       const stored = annotation.regions.find((r) => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
@@ -1975,7 +1985,9 @@ function createInkCommonsPlugin(host, options = {}) {
       const annotation = readMathAnnotation(input.content, { vocabularies: formula.vocabularies ?? MATH_VOCABULARIES });
       if (annotation.status === "unsupported" || annotation.status === "invalid") return { status: "unsupported", reason: "annotation" };
       const strokes = await mountStrokeSelection(container, ink, { regions: annotation.regions.map((r) => r.strokes), strokes: op.strokes, signal: call.signal });
-      return strokes && !call.signal.aborted ? { status: "selected", strokes: Object.freeze(strokes) } : cancelled();
+      if (!strokes || call.signal.aborted) return cancelled();
+      const revision = strokesRevision(input.content, strokes);
+      return revision === null ? failed("The selected strokes cannot form a formula region.") : { status: "selected", strokes: Object.freeze(strokes), revision };
     } finally {
       lease.done();
     }

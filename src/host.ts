@@ -118,14 +118,17 @@ export type FormulaUnavailable = { status: 'unavailable'; reason: 'missing' | 'd
 export type FormulaReadResult =
   | { status: 'ready'; session: FormulaSession }
   | { status: 'unsupported'; reason: 'capability' | 'format' | 'vocabulary' | 'annotation' | 'strokes' | 'layout' }
+  /** The traces given with a selection `revision` changed since the selection: choose the strokes again. */
+  | { status: 'stale'; reason: 'selection' }
   | FormulaUnavailable
   | DefiniteFailure;
 /**
- * Strokes the writer chose with `selectFormulaStrokes`, to pass to `readFormula` as `strokes`.
+ * Strokes the writer chose with `selectFormulaStrokes`, to pass to `readFormula` as `strokes`
+ * with `revision`, an opaque string that lets `readFormula` refuse them once those traces changed.
  * `unsupported` reasons are those of `readFormula`.
  */
 export type FormulaStrokeSelection =
-  | { status: 'selected'; strokes: readonly number[] }
+  | { status: 'selected'; strokes: readonly number[]; revision: string }
   | { status: 'unsupported'; reason: 'capability' | 'format' | 'annotation' }
   | DefiniteFailure;
 /**

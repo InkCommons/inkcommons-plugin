@@ -771,7 +771,7 @@ describe('region selection', () => {
     expect(v.selected()).toEqual([1, 2, 3]);
     expect(v.status()).toBe('3 strokes selected.');
     key(v.ink, 'Enter');
-    expect(await v.result).toEqual({ status: 'selected', strokes: [1, 2, 3] });
+    expect(await v.result).toEqual({ status: 'selected', strokes: [1, 2, 3], revision: expect.any(String) });
     expect(v.container.querySelector('.inkcommons-formula-select')).toBeNull();
     const session = await open(f, 'occ', { strokes: [1, 2, 3] });
     expect(session.strokes).toEqual([1, 2, 3]);
@@ -794,7 +794,7 @@ describe('region selection', () => {
     key(v.ink, 'a', { ctrlKey: true });
     expect(v.selected()).toHaveLength(10);
     v.button('Read formula').click();
-    expect(await v.result).toEqual({ status: 'selected', strokes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] });
+    expect(await v.result).toEqual({ status: 'selected', strokes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], revision: expect.any(String) });
   });
   it('reopens a stored region in its own order and refuses a selection that cuts it', async () => {
     const source = updateMathRegions(plain, [{ strokes: [2, 0, 1], result: reading([aPlusB()]) }]);
@@ -810,8 +810,9 @@ describe('region selection', () => {
     expect(v.button('Read formula').disabled).toBe(true);
     key(v.ink, ' ');
     key(v.ink, 'Enter');
-    expect(await v.result).toEqual({ status: 'selected', strokes: [2, 0, 1] });
-    const session = await open(f, 'occ', { strokes: [2, 0, 1] });
+    const chosen = await v.result;
+    expect(chosen).toEqual({ status: 'selected', strokes: [2, 0, 1], revision: expect.any(String) });
+    const session = await open(f, 'occ', { strokes: [2, 0, 1], revision: chosen.status === 'selected' ? chosen.revision : '' });
     expect(session.origin).toBe('stored');
   });
   it('cancels with Escape, the cancel button, the signal or disposal, and removes the view', async () => {
@@ -840,6 +841,49 @@ describe('region selection', () => {
     const later = plain.replace('<traceFormat>', '<annotation type="inkcommons-math" encoding="application/json">{"version":2,"regions":[]}</annotation><traceFormat>');
     expect(await fixture({ source: later }).plugin.selectFormulaStrokes(container, ctx, 'occ')).toEqual({ status: 'unsupported', reason: 'annotation' });
     expect(container.childElementCount).toBe(0);
+  });
+  const choose = async (f: ReturnType<typeof fixture>, strokes: number[]) => {
+    const v = await view(f, { strokes });
+    key(v.ink, 'Enter');
+    const chosen = await v.result;
+    if (chosen.status !== 'selected') throw new Error(JSON.stringify(chosen));
+    return chosen;
+  };
+  it('reads a selection of the drawing it was made on', async () => {
+    const f = fixture();
+    const chosen = await choose(f, [1, 2, 3]);
+    const session = await open(f, 'occ', { strokes: chosen.strokes, revision: chosen.revision });
+    expect(session.strokes).toEqual([1, 2, 3]);
+    // Edits elsewhere, and new strokes after them, leave the selected traces as they were.
+    f.setContent(plain.replace('101.125', '101.5').replace('</ink>', `<trace>${segment(300, 300, 5, 5, 5000)}</trace></ink>`));
+    expect((await f.plugin.readFormula(ctx, 'occ', { strokes: chosen.strokes, revision: chosen.revision })).status).toBe('ready');
+  });
+  it('refuses a selection whose traces changed since', async () => {
+    const f = fixture();
+    const chosen = await choose(f, [1, 2, 3]);
+    const stale = { status: 'stale', reason: 'selection' };
+    // A selected stroke moved.
+    f.setContent(plain.replace('121.125', '121.5'));
+    expect(await f.plugin.readFormula(ctx, 'occ', { strokes: chosen.strokes, revision: chosen.revision })).toEqual(stale);
+    // An earlier stroke was erased: the ordinals now name other traces.
+    f.setContent(plain.replace(`<trace>${traces[0]}</trace>`, ''));
+    expect(await f.plugin.readFormula(ctx, 'occ', { strokes: chosen.strokes, revision: chosen.revision })).toEqual(stale);
+    // Same samples, other channels.
+    f.setContent(plain.replace('<channel name="F" type="decimal"/>', '<channel name="P" type="decimal"/>'));
+    expect(await f.plugin.readFormula(ctx, 'occ', { strokes: chosen.strokes, revision: chosen.revision })).toEqual(stale);
+    // The revision belongs to its strokes.
+    f.setContent(plain);
+    expect(await f.plugin.readFormula(ctx, 'occ', { strokes: [1, 2], revision: chosen.revision })).toEqual(stale);
+    expect(await f.plugin.readFormula(ctx, 'occ', { strokes: [1, 2, 3], revision: 'other' })).toEqual(stale);
+    expect(f.recognize).not.toHaveBeenCalled();
+    expect((await f.plugin.readFormula(ctx, 'occ', { strokes: chosen.strokes, revision: chosen.revision })).status).toBe('ready');
+  });
+  it('reads the strokes as they are now without a revision', async () => {
+    const f = fixture();
+    const chosen = await choose(f, [1, 2, 3]);
+    f.setContent(plain.replace('121.125', '121.5'));
+    const session = await open(f, 'occ', { strokes: chosen.strokes });
+    expect(session.strokes).toEqual([1, 2, 3]);
   });
   it('reports a stale context without showing the drawing', async () => {
     const f = fixture();

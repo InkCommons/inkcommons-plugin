@@ -29,6 +29,12 @@ export interface FormulaReadOptions extends OperationOptions {
    * lives until it is closed, this signal aborts or the plugin is disposed.
    */
   strokes?: readonly number[];
+  /**
+   * The `revision` that `selectFormulaStrokes` returned with `strokes`. When given, the reading is
+   * refused as `stale` if those traces changed since the selection (their text or channels, or
+   * other traces at these ordinals). Without it, the strokes are read as they are now.
+   */
+  revision?: string;
   /** Integer from 1 to 16. Default 5. */
   maxCandidates?: number;
 }
@@ -65,6 +71,19 @@ function safeSource(source: string): void {
 function deepFreeze<T>(value: T): T {
   if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) { Object.freeze(value); for (const v of Object.values(value)) deepFreeze(v); }
   return value;
+}
+
+/**
+ * Revision of the traces `strokes` of an InkML drawing, or null: the strokes and the region digest
+ * Core computes for formula hand-offs, a 64-bit hash of the trace identifiers, effective channels
+ * and original sample text of each stroke, in order.
+ */
+function strokesRevision(source: string, strokes: readonly number[]): string | null {
+  const find = (text: string) => readMathAnnotation(text).regions.find(r => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
+  try {
+    const region = find(source) ?? find(updateMathRegions(source, [{ strokes, result: null }]));
+    return region ? `${strokes.join(' ')}#${region.digest}` : null;
+  } catch { return null; }
 }
 
 /** A plugin instance owns its operations; it never owns the host's vault or note editor. */
@@ -272,6 +291,8 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
       if (!strokes.length || new Set(strokes).size !== strokes.length || strokes.some(s => !Number.isInteger(s) || s < 0 || s >= ink.length || !ink[s].length)) {
         return { status: 'unsupported', reason: 'strokes' };
       }
+      // The writer chose these strokes in an earlier drawing.
+      if (op.revision !== undefined && strokesRevision(source, strokes) !== op.revision) return { status: 'stale', reason: 'selection' };
       const annotation = readMathAnnotation(source, { vocabularies });
       if (annotation.status === 'unsupported' || annotation.status === 'invalid') return { status: 'unsupported', reason: 'annotation' };
       const stored = annotation.regions.find(r => r.strokes.length === strokes.length && r.strokes.every((s, i) => s === strokes[i]));
@@ -335,7 +356,9 @@ export function createInkCommonsPlugin(host: InkHost, options: PluginOptions = {
       const annotation = readMathAnnotation(input.content, { vocabularies: formula.vocabularies ?? MATH_VOCABULARIES });
       if (annotation.status === 'unsupported' || annotation.status === 'invalid') return { status: 'unsupported', reason: 'annotation' };
       const strokes = await mountStrokeSelection(container, ink, { regions: annotation.regions.map(r => r.strokes), strokes: op.strokes, signal: call.signal });
-      return strokes && !call.signal.aborted ? { status: 'selected', strokes: Object.freeze(strokes) } : cancelled();
+      if (!strokes || call.signal.aborted) return cancelled();
+      const revision = strokesRevision(input.content, strokes);
+      return revision === null ? failed('The selected strokes cannot form a formula region.') : { status: 'selected', strokes: Object.freeze(strokes), revision };
     } finally { lease.done(); }
   };
   const api: InkCommonsPlugin = {

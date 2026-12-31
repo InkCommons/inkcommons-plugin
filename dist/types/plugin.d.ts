@@ -23,6 +23,12 @@ export interface FormulaReadOptions extends OperationOptions {
      * lives until it is closed, this signal aborts or the plugin is disposed.
      */
     strokes?: readonly number[];
+    /**
+     * The `revision` that `selectFormulaStrokes` returned with `strokes`. When given, the reading is
+     * refused as `stale` if those traces changed since the selection (their text or channels, or
+     * other traces at these ordinals). Without it, the strokes are read as they are now.
+     */
+    revision?: string;
     /** Integer from 1 to 16. Default 5. */
     maxCandidates?: number;
 }
